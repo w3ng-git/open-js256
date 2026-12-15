@@ -82,8 +82,9 @@ final class Standby {
         paint.setTypeface(Typeface.DEFAULT);
         paint.setColor(0xffc0c2ce);
         paint.setTextSize(Math.min(13.5f, w/21));
-        String hint = status.equals("正在连接 JS256") ? "请按系统提示完成授权" :
-                "插入探头后，点击右上角「连接设备」";
+        String hint = "插入探头后，点击右上角「连接设备」";
+        if (status.equals("正在连接 JS256")) hint = "请按系统提示完成授权";
+        if (status.startsWith("连接中断")) hint = "请保持探头连接，或点右上角立即重试";
         c.drawText(hint, w/2, h/2 + 83*scale + 26, paint);
     }
 

@@ -103,6 +103,12 @@ cleanup:
     }
     struct usbdevfs_urb *done;
     while (ioctl(fd, USBDEVFS_REAPURBNDELAY, &done) == 0) {}
+    // Bulk UVC streams stop via CLEAR_FEATURE(ENDPOINT_HALT). Reset the
+    // host's data toggle too, before releasing the claimed interface.
+    if (!iso && error != -ENODEV) {
+        unsigned int address = (unsigned int)endpoint;
+        ioctl(fd, USBDEVFS_CLEAR_HALT, &address);
+    }
     for (int i = 0; i < QUEUE_SIZE; i++) {
         if (queue[i]) free(queue[i]->buffer);
         free(queue[i]);

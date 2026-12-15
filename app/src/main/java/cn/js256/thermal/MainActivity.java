@@ -14,11 +14,16 @@ import android.view.*;
 import android.widget.*;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.*;
 
 public final class MainActivity extends Activity implements UsbStream.Listener {
     private static final String USB_GRANT = "cn.js256.thermal.USB_GRANT";
-    private final ExecutorService transfers = Executors.newSingleThreadExecutor();
+    private static final int[] RETRY_MS = {400, 1000, 2000};
+    private static final long WARMUP_MS = 10_000;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable retry = this::retryConnection;
+    private int attempts;
+    private long firstFrameAt;
+    private boolean resumeProbe;
     private UsbManager manager;
     private DisplayManager displays;
     private int mountTurns;
@@ -79,13 +84,20 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     @Override protected void onStart() {
         super.onStart();
         started = true;
-        displays.registerDisplayListener(orientation,new Handler(Looper.getMainLooper()));
+        displays.registerDisplayListener(orientation,main);
         orientPreview();
         captures.gallery(false);
+        attempts = 0;
         UsbDevice attached = device();
         if (waiting != null && !waiting.equals(attached)) waiting = null;
         if (attached != null) connect(false);
-        else if (view.frame != null) message("设备已断开");
+        else if (resumeProbe) recover("未检测到 JS256，请检查 OTG 连接");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        // Some devices deliver the grant while our Activity is in the background.
+        if (waiting != null && manager.hasPermission(waiting)) connect(false);
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -96,13 +108,13 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     @Override protected void onStop() {
         started = false;
         displays.unregisterDisplayListener(orientation);
-        closeStream();
+        resumeProbe = stream != null || main.hasCallbacks(retry);
+        message("");
         super.onStop();
     }
 
     @Override protected void onDestroy() {
         unregisterReceiver(events);
-        transfers.shutdown();
         captures.close();
         super.onDestroy();
     }
@@ -119,8 +131,9 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             String action = intent.getAction();
             if (USB_GRANT.equals(action)) {
                 UsbDevice requested = waiting;
+                if (requested == null || !requested.getDeviceName().equals(intent.getIdentifier())) return;
                 waiting = null;
-                if (started && requested != null && requested.equals(device())) {
+                if (started && requested.equals(device())) {
                     if (manager.hasPermission(requested)) connect(false);
                     else message("USB 授权未通过");
                 }
@@ -131,7 +144,8 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
                 if (device() != null) connect(false);
             } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
                 UsbDevice removed = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
-                if (removed != null && (removed.equals(waiting) || stream != null && removed.equals(stream.device))) {
+                if (UsbStream.matches(removed) && (removed.equals(waiting)
+                        || stream != null && removed.equals(stream.device) || main.hasCallbacks(retry))) {
                     waiting = null;
                     message("设备已断开");
                 }
@@ -144,7 +158,16 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     void connect(boolean user) {
+        if (!started) return;
         UsbDevice target = device();
+        if (user) {
+            attempts = 0;
+            main.removeCallbacks(retry);
+            waiting = null;
+            if (target == null) message("");
+        }
+        if (stream != null && target != null && !stream.device.equals(target)) message("");
+        if (waiting != null && (!waiting.equals(target) || manager.hasPermission(waiting))) waiting = null;
         if (user && (target == null || stream != null)) {
             Panel panel = new Panel(this,"USB 设备");
             if (target == null) {
@@ -166,12 +189,12 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             } else {
                 panel.note("JS256  ·  256 × 192  ·  USB " + usbId(target));
                 panel.choice("探头设置",false,this::probeOptions);
-                panel.choice("重新连接",true,() -> { closeStream(); connect(false); });
+                panel.choice("重新连接",true,() -> { closeStream(); connect(true); });
             }
             panel.show();
             return;
         }
-        if (!started || target == null || stream != null || waiting != null || cameraAsked) return;
+        if (target == null || stream != null || waiting != null || cameraAsked) return;
         closeStream();
         view.reset();
         view.frozen = false;
@@ -198,13 +221,13 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             if (!manager.hasPermission(target)) {
                 waiting = target;
                 PendingIntent callback = PendingIntent.getBroadcast(this,0,
-                        new Intent(USB_GRANT).setPackage(getPackageName()),
+                        new Intent(USB_GRANT).setPackage(getPackageName()).setIdentifier(target.getDeviceName()),
                         PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
                 manager.requestPermission(target,callback);
                 return;
             }
             stream = new UsbStream(manager,target,this);
-            transfers.execute(stream);
+            stream.start();
         } catch (RuntimeException error) {
             waiting = null;
             message("无法获得 USB 访问权限");
@@ -223,11 +246,12 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     private void closeStream() {
-        captures.stop();
+        main.removeCallbacks(retry);
         if (stream != null) {
             stream.stopped = true;
             stream = null;
         }
+        captures.stop();
         if (probe != null) {
             probe.dismiss();
             probe = null;
@@ -245,29 +269,54 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         refresh();
     }
 
+    private void recover(String reason) {
+        if (attempts >= RETRY_MS.length) {
+            message(reason);
+            return;
+        }
+        message("连接中断，正在重试 " + (attempts + 1) + "/" + RETRY_MS.length);
+        main.postDelayed(retry,RETRY_MS[attempts++]);
+    }
+
+    private void retryConnection() {
+        if (!started || stream != null) return;
+        if (device() == null) recover("未检测到 JS256，请检查 OTG 连接");
+        else connect(false);
+    }
+
     @Override public void frame(UsbStream source, ThermalFrame frame) {
         if (view.superResolution && !source.stopped) fusion.apply(source,frame);
         runOnUiThread(() -> {
-            if (source != stream) return;
+            if (source != stream || source.stopped) return;
+            long now = SystemClock.elapsedRealtime();
             if (view.frame == null) {
+                firstFrameAt = now;
                 state = "已连接";
                 view.status = "";
                 getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             }
-            if (!view.frozen) view.update(frame);
-            ui.frameArrived(SystemClock.elapsedRealtime());
+            long age = now - firstFrameAt;
+            if (age >= 2000) attempts = 0;
+            if (!view.frozen) {
+                view.warmupSeconds = (int)Math.max(0,(WARMUP_MS - age + 999) / 1000);
+                view.update(frame);
+            }
+            ui.frameArrived(now);
             source.displayed();
             if (!ui.usb.active) refresh();
         });
     }
 
     @Override public void failed(UsbStream source, String reason) {
-        runOnUiThread(() -> { if (stream == source) message(reason); });
+        runOnUiThread(() -> { if (started && stream == source) recover(reason); });
     }
 
     @Override public void calibrated(UsbStream source, boolean ok) {
-        if (ok) fusion.clear();
-        runOnUiThread(() -> { if (stream == source) toast(ok ? "已发送快门校正指令" : "校正请求失败"); });
+        runOnUiThread(() -> {
+            if (stream != source) return;
+            if (ok) fusion.clear();
+            toast(ok ? "已发送快门校正指令" : "校正请求失败");
+        });
     }
 
     void refresh() {
@@ -534,7 +583,8 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     private void about() {
-        Panel panel = new Panel(this,"JS256 热成像  ·  1.1");
+        Panel panel = new Panel(this,"JS256 热成像  ·  1.2");
+        panel.note("连接或恢复取景后，请预热约 10 秒再测温。预热期间读数可能有偏差。");
         panel.note("USB-C 热成像探头  ·  256 × 192\nAndroid 16 及以上  ·  arm64");
         panel.note("照片和无声录像保存到系统相册中的 JS256 目录。温度矩阵保存到 Download/JS256。");
         panel.show();

@@ -8,6 +8,7 @@ import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.system.OsConstants;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -18,6 +19,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 final class UsbStream implements Runnable {
+    // A replacement Activity can start while the previous one is still closing
+    // the interface. Only this worker opens or releases USB connections.
+    private static final ExecutorService transfers = Executors.newSingleThreadExecutor();
+    private static long lastClose;
+
     interface Listener {
         void frame(UsbStream source, ThermalFrame frame);
         void failed(UsbStream source, String reason);
@@ -49,6 +55,10 @@ final class UsbStream implements Runnable {
         return device != null && device.getVendorId() == 0x0bda && device.getProductId() == 0x3901;
     }
 
+    void start() {
+        transfers.execute(this);
+    }
+
     void readControls(Consumer<UsbControls.State> callback) {
         controls.read(callback);
     }
@@ -72,6 +82,9 @@ final class UsbStream implements Runnable {
     @Override public void run() {
         try {
             if (stopped) return;
+            long remaining = lastClose + 250 - SystemClock.elapsedRealtime();
+            if (remaining > 0) SystemClock.sleep(remaining);
+            if (stopped) return;
             System.loadLibrary("js256");
             connection = manager.openDevice(device);
             if (connection == null) throw new IOException("无法打开设备，请重新授权");
@@ -83,17 +96,24 @@ final class UsbStream implements Runnable {
                     if (candidate.getId() == mode.stream && candidate.getAlternateSetting() == 0)
                         base = candidate;
                 }
+                if (stopped) return;
                 if (base == null || !connection.claimInterface(base, true))
                     throw new IOException("设备被占用，请关闭其他热成像应用");
                 try {
-                    stream(mode);
+                    // Stop a stale isochronous alternate setting before UVC probe/commit.
+                    if (base.getEndpointCount() == 0) connection.setInterface(base);
+                    if (!stopped) stream(mode);
                 } finally {
                     controls.close();
-                    connection.setInterface(base);
-                    connection.releaseInterface(base);
+                    try {
+                        connection.setInterface(base);
+                    } finally {
+                        connection.releaseInterface(base);
+                    }
                 }
             } finally {
                 connection.close();
+                lastClose = SystemClock.elapsedRealtime();
             }
         } catch (IOException | RuntimeException | UnsatisfiedLinkError error) {
             if (!stopped) listener.failed(this, error.getMessage());

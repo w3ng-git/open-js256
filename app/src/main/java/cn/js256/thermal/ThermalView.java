@@ -61,6 +61,7 @@ final class ThermalView extends View {
     Palette palette = Palette.IRON;
     Tool tool = Tool.SPOT;
     String status = "";
+    int warmupSeconds;
     String timer;
     String temperatureUnit = "°C";
     boolean frozen, hottest, coldest, timestamp, flipX, flipY, jpeg;
@@ -373,6 +374,11 @@ final class ThermalView extends View {
         h /= factor;
         map(w,h);
         labelCount = 0;
+        if (warmupSeconds > 0) {
+            String notice = frozen || export ? "预热期间采集，读数可能有偏差"
+                    : "预热中 · 还需 " + warmupSeconds + " 秒，读数可能有偏差";
+            tag(c, notice, w/2, h-27, w, h, Control.AMBER);
+        }
         if (overlays) {
             if (showScale) {
                 drawScale(c, w, h);

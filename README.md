@@ -1,14 +1,35 @@
 # Open JS256
 
+> **致谢**　感谢社区的硬件设计者！你们把热成像所需的功能集成在这么小巧的探头里，让更多人能以亲民的价格用上高性价比的热成像设备。
+
 用于 JS256 USB-C 热成像探头的开源 Android 应用。直接读取探头的图像和温度数据，在手机上完成实时上色、多帧超分和点线框测温。支持保存照片、视频和完整温度矩阵。
 
-**1.1 版** · Android 16 及以上 · ARM64 · USB Host / OTG · [MIT 许可证](LICENSE)
+**1.2 版** · Android 16 及以上 · ARM64 · USB Host / OTG · [MIT 许可证](LICENSE)
+
+## 适配探头
+
+JS256 USB-C 热成像探头，原生分辨率 256×192，USB 标识为 `0BDA:3901`。下图为镜头面和背面。
 
 <p align="center">
-  <img src="preview/JS256-1.1-home.png" width="30%" alt="JS256 连接引导与分辨率显示">
-  <img src="preview/JS256-1.1-palette.png" width="30%" alt="16 套调色板，包括白热和黑热">
-  <img src="preview/JS256-1.1-range.png" width="30%" alt="自动温标与自定义绝对温标">
+  <img src="preview/product_photo1.jpg" width="48%" alt="JS256 探头的镜头面和侧面 USB-C 插头">
+  <img src="preview/product_photo2.jpg" width="48%" alt="JS256 探头的金属背板和 USB-C 插头">
 </p>
+
+## 实机截图
+
+从左到右分别是手部点测温、热成像录像和键盘热分布。三张截图均已开启 2 倍超分，取景栏显示多帧输出 512×384。
+
+<p align="center">
+  <img src="preview/js256_screen1.jpg" width="32%" alt="手部热图，中心测温 29.9 °C">
+  <img src="preview/js256_screen2.jpg" width="32%" alt="录像中的热图，计时 12 秒">
+  <img src="preview/js256_screen3.jpg" width="32%" alt="蓝红色板显示键盘热分布，最高温 47.8 °C">
+</p>
+
+## 连接和预热
+
+1. 插入探头，点击右上角「连接设备」，按系统提示允许相机权限和 USB 访问。Android 访问 USB 视频设备需要相机权限。
+2. **看到第一帧热图后，请预热约 10 秒再读数。** 探头刚开始取景时可能有温度偏置。倒计时依据实际使用观察设置，结束后请等读数稳定。预热期间冻结的画面和保存的照片、录像会保留对应提示。
+3. 探头保持插入时，切回应用会重新打开视频流。遇到取流中断，应用会自动重试最多 3 次。恢复取景后重新计时。若重试结束仍无画面，点右上角「连接设备」手动重试。若手机未识别探头，可在系统设置中搜索并打开 OTG，再点「重新检测」。
 
 ## 构建与安装
 
@@ -27,12 +48,6 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 包名为 `cn.js256.thermal`。覆盖安装需要使用与已安装版本相同的签名。自行发布时可用 `./gradlew :app:assembleRelease` 构建，再用自己的密钥签名。
-
-## 连接探头
-
-当前支持 USB 标识为 `0BDA:3901` 的 JS256 探头。插入探头后，点击右上角「连接设备」，按系统提示允许相机权限和 USB 访问。Android 访问 USB 视频设备需要相机权限。若手机未识别探头，可在系统设置中搜索并打开 OTG，再点「重新检测」。
-
-应用通过 USB 获取热图，在本地处理数据。启动页显示连接引导，收到第一帧后显示实时温度和帧率。
 
 ## 如何让同一温度保持同一颜色
 
@@ -73,7 +88,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Android 界面、USB 协商、测温和导出位于 [Java 源码目录](app/src/main/java/cn/js256/thermal)。[原生模块](app/src/main/jni) 负责 USB 数据接收、帧重组和热成像超分。
 
-1.1 已在 Android 16 和 17 的 ARM64 模拟器上验证安装、升级和启动。使用合成温度数据验证了多帧重建、四向旋转、温标映射和导出。真实探头的持续帧率、宽温切换、自动快门和测温准确度仍需实机验证。
+1.1 已在 Android 16 和 17 的 ARM64 模拟器上验证安装、升级和启动。1.2 在 Android 16 模拟器中使用模拟 USB 传输验证了前后台切换、连接中断后的自动重试、手动重连和预热提示。不同手机和固件上的 USB 恢复行为、预热时间及测温准确度仍需实机验证。
 
 ## 许可证
 

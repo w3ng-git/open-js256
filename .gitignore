@@ -1,5 +1,6 @@
 /.gradle/
 /.idea/
+/ref/
 **/build/
 **/.cxx/
 **/.externalNativeBuild/
@@ -18,9 +19,13 @@
 /.env
 .DS_Store
 
-# Local device analysis and archived screenshots
+# Keep local analysis and unprocessed camera files private.
 /JS256-检查报告.md
+/js256_screen*.jpg
+/product_photo*.jpg
 /preview/*
-!/preview/JS256-1.1-home.png
-!/preview/JS256-1.1-palette.png
-!/preview/JS256-1.1-range.png
+!/preview/product_photo1.jpg
+!/preview/product_photo2.jpg
+!/preview/js256_screen1.jpg
+!/preview/js256_screen2.jpg
+!/preview/js256_screen3.jpg
