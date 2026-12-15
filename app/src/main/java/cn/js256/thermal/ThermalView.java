@@ -152,6 +152,10 @@ final class ThermalView extends View {
             requestLayout();
         }
         boolean advance = frame != next && !frozen;
+        if (advance && frame != null && next != null && (frame.systemCorrected != next.systemCorrected
+                || frame.calibrationProgress > 0 && next.calibrationProgress == 0)) {
+            scaleRange.resetAuto();
+        }
         frame = next;
         if (next == null) {
             useDetail = false;
@@ -451,7 +455,12 @@ final class ThermalView extends View {
         if (timestamp && export) {
             tag(c, STAMP.format(LocalDateTime.now()), 0, h-24, w, h, Color.WHITE);
         }
-        if (frozen && !export) tag(c, "已冻结", 0, 25, w, h, Color.WHITE);
+        if (frame.calibrationProgress > 0 && !export) {
+            tag(c, "系统校正  " + frame.calibrationProgress + "/" + FlatField.FRAMES + "  ·  保持稳定",
+                    w/2, 25, w, h, Control.AMBER);
+        } else if (frame.systemCorrected && overlays && (frozen || export)) {
+            tag(c, frozen && !export ? "已冻结 · 系统已校正" : "系统已校正", 0, 25, w, h, Control.AMBER);
+        } else if (frozen && !export) tag(c, "已冻结", 0, 25, w, h, Color.WHITE);
         if (timer != null && !export) tag(c, "●  " + timer, w-38, 25, w,h,0xffff7979);
         else if (zoom > 1.01f) tag(c, String.format(Locale.ROOT, "%.1f×",zoom), w-32,25,w,h,Color.WHITE);
         if (alarm > 0 && celsius(frame.stats.max) >= alarm)

@@ -63,6 +63,8 @@ final class Panel extends Dialog {
 
     int dp(int n) { return Math.round(density*n); }
 
+    void dismissLabel(String label) { done.setText(label); }
+
     TextView text(String label, int size, int color) {
         TextView text = new TextView(context);
         text.setText(label);

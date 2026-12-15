@@ -10,7 +10,7 @@ import android.view.View;
 /** Consistent 24-unit icon grid for the camera controls. */
 final class Control extends View {
     static final int INK = 0xfff8f8fa, AMBER = 0xffffb04b, MUTED = 0xffa8aab4;
-    enum Icon { BRAND, USB, SLIDERS, PALETTE, METER, FUSION, SR, Y14, PAUSE, PLAY, ROTATE, ALBUM, PHOTO, VIDEO, STOP }
+    enum Icon { BRAND, USB, CALIBRATION, SLIDERS, PALETTE, METER, FUSION, SR, Y14, PAUSE, PLAY, ROTATE, ALBUM, PHOTO, VIDEO, STOP }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final Rect thumbnailCrop = new Rect();
@@ -56,6 +56,7 @@ final class Control extends View {
         paint.setColor(active ? AMBER : INK);
         if (icon == Icon.BRAND) {
             c.translate(3, h / 2 - 12);
+            if (w >= 77 && w < 105) c.scale(w/105, w/105, 0, 12);
             paint.setStrokeWidth(3.3f);
             c.save();
             c.rotate(19, 12, 12);
@@ -66,6 +67,7 @@ final class Control extends View {
                 c.drawLine(2 + 5*i, top, 2 + 5*i, top + 22 - 6*Math.abs(i - 2), paint);
             }
             c.restore();
+            if (w < 77) return;
             paint.setColor(INK);
             paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
             paint.setTextSize(21);
@@ -74,6 +76,15 @@ final class Control extends View {
             return;
         }
         c.translate(w / 2, h / 2);
+        if (icon == Icon.CALIBRATION) {
+            paint.setColor(active ? 0xff403328 : 0xff202228);
+            c.drawRoundRect(2-w/2,-18,w/2-2,18,18,18,paint);
+            paint.setColor(active ? AMBER : INK);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(13.5f);
+            c.drawText(label,0,4.6f,paint);
+            return;
+        }
         if (icon == Icon.USB) {
             paint.setColor(0xff17332d);
             if (!active) paint.setShader(amber);

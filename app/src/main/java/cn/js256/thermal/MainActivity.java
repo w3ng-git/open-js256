@@ -17,6 +17,8 @@ import android.window.OnBackInvokedDispatcher;
 import java.util.List;
 import java.util.Locale;
 import cn.js256.thermal.ThermalView.Mode;
+import static cn.js256.thermal.FlatField.Mode.PATTERN;
+import static cn.js256.thermal.FlatField.Mode.SYSTEM;
 
 public final class MainActivity extends Activity implements UsbStream.Listener {
     private static final String USB_GRANT = "cn.js256.thermal.USB_GRANT";
@@ -320,6 +322,11 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
                 }
             }
             if (!view.frozen) {
+                ThermalFrame previous = view.frame;
+                if (previous == null || (previous.calibrationProgress > 0) != (frame.calibrationProgress > 0)
+                        || previous.systemCorrected != frame.systemCorrected) {
+                    ui.calibrationState(frame.calibrationProgress > 0,frame.systemCorrected);
+                }
                 view.warmupSeconds = (int)Math.max(0,(WARMUP_MS - age + 999) / 1000);
                 view.update(frame);
             }
@@ -337,10 +344,10 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         runOnUiThread(() -> {
             if (stream != source) return;
             if (ok) {
-                boolean hadReference = source.fusion.hasReference() || source.fusion.collecting();
+                boolean hadReference = source.fusion.correction() != null || source.fusion.collecting() != null;
                 source.fusion.clearReference();
                 if (!view.frozen) view.scaleRange.resetAuto();
-                toast(hadReference ? "已发送快门校正指令，已清除固定图案校正" : "已发送快门校正指令");
+                toast(hadReference ? "已发送快门校正指令，已清除软件校正" : "已发送快门校正指令");
             } else toast("校正请求失败");
         });
     }
@@ -420,6 +427,10 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
 
     void freeze() {
         if (view.frame == null) return;
+        if (stream != null && stream.fusion.collecting() != null) {
+            toast("请等待校正采集完成");
+            return;
+        }
         if (!view.frozen && view.camera != null && view.camera.image == null) {
             toast("请等待主摄画面或关闭融合");
             return;
@@ -574,9 +585,10 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         panel.choice("Y14 原图    256 × 192",view.mode == Mode.Y14,() -> setMode(Mode.Y14));
         panel.note("原生和超分自动降噪。Y14 按亮度上色，暂停温标。冻结后可切换模式对比同一帧。");
         if (stream != null && view.frame != null) {
-            String status = stream.fusion.collecting() ? "采集中" :
-                    stream.fusion.hasReference() ? "已标定" : "未标定";
-            panel.choice("固定图案校正  ·  " + status + "   ›",false,this::flatFieldOptions);
+            FlatField.Correction current = stream.fusion.correction();
+            String status = stream.fusion.collecting() == PATTERN ? "采集中" :
+                    current != null && current.mode() == PATTERN ? "已标定" : "未标定";
+            panel.choice(PATTERN.title + "  ·  " + status + "   ›",false,() -> flatFieldOptions(PATTERN));
         }
         panel.show();
     }
@@ -591,29 +603,58 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         refresh();
     }
 
-    private void flatFieldOptions() {
+    void systemCalibration() {
+        if (stream == null || view.frame == null) return;
+        if (stream.fusion.cancelReference(SYSTEM)) {
+            toast("已停止采集");
+            return;
+        }
+        flatFieldOptions(SYSTEM);
+    }
+
+    private void flatFieldOptions(FlatField.Mode mode) {
         UsbStream source = stream;
         if (source == null || view.frame == null) return;
-        Panel panel = new Panel(this,"固定图案校正");
-        panel.note("预热后让温度均匀的哑光平面填满画面，避开边缘和反光。采集 " + FlatField.FRAMES + " 帧期间请保持稳定。");
-        panel.note("校正仅用于本次连接的原生和超分画面。重新连接或手动快门校正会清除标定。");
-        if (!source.fusion.collecting()) {
-            panel.choice(source.fusion.hasReference() ? "重新采集" : "开始采集",true,() -> {
+        ThermalFusion fusion = source.fusion;
+        FlatField.Correction current = fusion.correction();
+        boolean active = current != null && current.mode() == mode;
+        FlatField.Mode collecting = fusion.collecting();
+        Panel panel = new Panel(this,mode.title);
+        if (mode == SYSTEM) {
+            panel.dismissLabel("取消");
+            if (active) panel.section("已启用  ·  标定基准 " +
+                    ThermalFrame.value(current.baseline(),view.unit()) + " " + view.unit());
+            panel.note("用于修正探头发热造成的局部偏温。以完整热图右上角 5×5 像素的均温为基准，逐点校正热图、测温、提醒和 CSV。");
+        } else {
+            panel.note("减少固定颗粒，仅调整原生和超分画面的显示。");
+        }
+        panel.note("预热后，对准温度均匀的哑光白纸或桌面，让它填满整个视野，避开反光、手印和边缘。采集 " + FlatField.FRAMES + " 帧期间保持稳定。");
+        if (current != null && !active) {
+            panel.note("采集成功后会替换当前的" + current.mode().title + "。");
+        }
+        panel.note("本次连接内有效。重新连接或手动快门校正成功后需重新采集。");
+        if (collecting == null) {
+            String action = mode == SYSTEM ? "校正" : "采集";
+            panel.choice((active ? "重新" : "开始") + action,true,() -> {
                 if (stream != source || view.frame == null) return;
                 if (view.frozen) toast("请先继续取景");
-                else if (view.mode == Mode.Y14) toast("请先切换至原生或超分模式");
+                else if (mode == PATTERN && view.mode == Mode.Y14) toast("请先切换至原生或超分模式");
                 else if (view.warmupSeconds > 0) toast("请等待预热结束");
                 else {
-                    source.fusion.startReference();
-                    toast("正在采集均匀平面，请保持稳定");
+                    fusion.startReference(mode,view.rotation,view.flipX,view.flipY);
+                    if (mode == PATTERN) toast("正在采集均匀平面，请保持稳定");
                 }
             });
+        } else {
+            panel.choice("停止采集  ·  " + collecting.title,false,() -> {
+                if (stream == source && fusion.cancelReference(collecting)) toast("已停止采集");
+            });
         }
-        if (source.fusion.collecting() || source.fusion.hasReference()) {
-            panel.choice(source.fusion.collecting() ? "停止采集并清除校正" : "清除校正",false,() -> {
-                if (stream != source) return;
-                source.fusion.clearReference();
-                toast(view.frozen ? "继续取景后生效" : "已清除固定图案校正");
+        if (active && collecting == null) {
+            panel.choice(mode == SYSTEM ? "关闭校正" : "清除校正",false,() -> {
+                if (stream != source || fusion.correction() != current) return;
+                fusion.clearReference();
+                toast(view.frozen ? "继续取景后生效" : "已清除" + mode.title);
             });
         }
         panel.show();
@@ -704,7 +745,7 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     private void about() {
-        Panel panel = new Panel(this,"JS256 热成像  ·  1.4");
+        Panel panel = new Panel(this,"JS256 热成像  ·  1.5");
         panel.note("连接或恢复取景后，请预热约 10 秒再测温。预热期间读数可能有偏差。");
         panel.note("USB-C 热成像探头  ·  256 × 192\nAndroid 16 及以上  ·  arm64");
         panel.note("照片和无声录像保存到系统相册中的 JS256 目录。温度矩阵保存到 Download/JS256。");

@@ -14,6 +14,7 @@ final class Dashboard extends ViewGroup {
     final Control usb, freeze, album, record, meter, color, photo, sr, rotate, fusion;
     final FusionControls alignment;
     private final LinearLayout header, tools, capture;
+    private final Control calibration;
     private final Summary stats;
     private final StreamInfo info;
 
@@ -32,6 +33,8 @@ final class Dashboard extends ViewGroup {
         viewer.onMeasureChanged = stats::invalidate;
         header = row(app);
         header.addView(new Control(app, BRAND,null,"JS256",null), flex());
+        calibration = new Control(app, CALIBRATION,"校正","系统误差校正",v -> app.systemCalibration());
+        header.addView(calibration,px(66),-1);
         header.addView(new Control(app, SLIDERS,null,"设置",v -> app.options()),px(48),-1);
         usb = new Control(app, USB,"连接设备","连接设备",v -> app.connect(true));
         header.addView(usb, px(105), -1);
@@ -155,7 +158,17 @@ final class Dashboard extends ViewGroup {
         fusion.invalidate();
     }
 
+    void calibrationState(boolean collecting, boolean applied) {
+        calibration.active = collecting || applied;
+        calibration.label = collecting ? "采集中" : applied ? "已校正" : "校正";
+        calibration.setContentDescription(collecting ? "停止采集" : applied ?
+                "系统误差已校正，重新校正或关闭" : "系统误差校正");
+        calibration.invalidate();
+    }
+
     void state(String label, boolean connected) {
+        calibration.setVisibility(connected ? VISIBLE : GONE);
+        if (!connected) calibrationState(false,false);
         usb.label = label;
         usb.active = connected;
         usb.setContentDescription(label);

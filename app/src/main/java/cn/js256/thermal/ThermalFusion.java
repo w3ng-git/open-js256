@@ -13,30 +13,37 @@ final class ThermalFusion {
     private final ByteBuffer workspace = ByteBuffer.allocateDirect(capacity());
     private long lastFrame = -1;
     private FlatField reference;
-    private float[] offsets;
+    private FlatField.Correction correction;
 
     // This object belongs to a single USB connection. Synchronize with the
     // UI so clearing a reference cannot race the end of a capture.
     synchronized String apply(ThermalFrame frame, boolean enlarge) {
         long now = SystemClock.elapsedRealtime();
-        boolean gap = lastFrame >= 0 && now - lastFrame > 200;
+        long interval = lastFrame < 0 ? 0 : now - lastFrame;
+        boolean gap = interval > 200;
         String notice = null;
         if (reference != null) {
-            if (gap || !reference.add(frame)) {
+            // A brief UI stall invalidates motion history, but a stable uniform target
+            // can still be sampled. Ignore time elapsed before the first sample.
+            long maxInterval = reference.mode == FlatField.Mode.SYSTEM ? 1000 : 200;
+            boolean interrupted = reference.collected > 0 && interval > maxInterval;
+            boolean stable = !interrupted && reference.add(frame);
+            if (!stable || reference.collected == FlatField.FRAMES) {
+                FlatField.Correction next = stable ? reference.finish() : null;
                 reference = null;
-                notice = "采集失败，请对准温度均匀的平面并保持稳定";
-            } else if (reference.collected == FlatField.FRAMES) {
-                offsets = reference.offsets();
-                reference = null;
-                lastFrame = -1;
-                notice = "已应用固定图案校正";
+                if (next == null) {
+                    notice = interrupted ? "画面中断，请重新采集" : "请检查温度数据，对准均匀平面保持稳定后重试";
+                } else {
+                    // Commit only a complete calibration. Never stack two offset maps.
+                    correction = next;
+                    lastFrame = -1;
+                    notice = "已应用" + next.mode().title;
+                }
+            } else if (reference.mode == FlatField.Mode.SYSTEM) {
+                frame.calibrationProgress = reference.collected;
             }
         }
-        if (offsets != null) {
-            for (int i = 0; i < frame.raw.length; i++) {
-                if (frame.raw[i] != 0) frame.display[i] = Math.max(1f, frame.raw[i] - offsets[i]);
-            }
-        }
+        if (correction != null) frame.correct(correction);
         frame.contributors = process(workspace, frame.display, enlarge ? frame.detail : null,
                 lastFrame < 0 || gap, false);
         lastFrame = now;
@@ -49,17 +56,23 @@ final class ThermalFusion {
         lastFrame = -1;
     }
 
-    synchronized void startReference() {
-        reference = new FlatField();
+    synchronized void startReference(FlatField.Mode mode, int rotation, boolean flipX, boolean flipY) {
+        reference = new FlatField(mode, rotation, flipX, flipY);
     }
 
-    synchronized boolean hasReference() { return offsets != null; }
+    synchronized FlatField.Correction correction() { return correction; }
 
-    synchronized boolean collecting() { return reference != null; }
+    synchronized FlatField.Mode collecting() { return reference == null ? null : reference.mode; }
+
+    synchronized boolean cancelReference(FlatField.Mode mode) {
+        if (reference == null || reference.mode != mode) return false;
+        reference = null;
+        return true;
+    }
 
     synchronized void clearReference() {
         reference = null;
-        offsets = null;
+        correction = null;
         lastFrame = -1;
     }
 }
