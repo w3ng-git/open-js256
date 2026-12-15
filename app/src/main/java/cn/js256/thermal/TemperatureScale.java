@@ -2,6 +2,7 @@ package cn.js256.thermal;
 
 /** Palette limits are in the same Kelvin × 16 units as the temperature plane. */
 final class TemperatureScale {
+    private static final float MIN_SPAN = 4 * 16; // 4 °C in Kelvin × 16 units
     boolean absolute;
     float low, high;
     private float multiplier;
@@ -22,7 +23,24 @@ final class TemperatureScale {
     }
 
     void follow(ThermalFrame.Stats frame) {
-        if (!absolute) update(frame.min,frame.max);
+        if (absolute) return;
+        if (frame.count == 0) {
+            resetAuto();
+            return;
+        }
+        float span = Math.max(MIN_SPAN, frame.max - frame.min);
+        float lower = Math.clamp((frame.min + frame.max - span) / 2, 1f, 65534f - span);
+        float upper = lower + span;
+        // Expand immediately for new extremes, contract gradually to avoid flicker.
+        if (high > low) {
+            if (lower > low) lower = low + .2f * (lower - low);
+            if (upper < high) upper = high + .2f * (upper - high);
+        }
+        update(lower,upper);
+    }
+
+    void resetAuto() {
+        if (!absolute) update(0,0);
     }
 
     private void update(float lower, float upper) {

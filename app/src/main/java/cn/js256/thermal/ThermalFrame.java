@@ -13,6 +13,8 @@ final class ThermalFrame {
     final int[] readings = new int[COUNT];
     final int[] luminance = new int[COUNT];
     final int[] raw = new int[COUNT];
+    // Display processing is independent of the SDK-compatible measurement grid.
+    final float[] display = new float[COUNT];
     final float[] detail = new float[4 * COUNT];
     int contributors;
     private final int[] window = new int[9];
@@ -24,35 +26,17 @@ final class ThermalFrame {
         return (frame[2*i] & 255) | ((frame[2*i+1] & 63) << 8);
     }
 
-    // The native preview in the supplied app rotates two 256x192 planes.
-    // Only switch to portrait input when adjacent rows clearly match it.
-    static int detectPlaneWidth(byte[] frame) {
-        if (frame.length != FRAME_BYTES) throw new IllegalArgumentException("帧长度错误");
-        int portrait = 0, landscape = 0;
-        for (int i = HEIGHT; i < COUNT; i += 17) {
-            int y = intensity(frame, i);
-            portrait += Math.abs(y - intensity(frame, i - WIDTH));
-            landscape += Math.abs(y - intensity(frame, i - HEIGHT));
-        }
-        // Wait for contrast if the shutter is closed or the scene is flat.
-        if (portrait * 4 < landscape * 3) return WIDTH;
-        if (landscape * 4 < portrait * 3) return HEIGHT;
-        return 0;
-    }
-
+    // VideoMode negotiates 256x384. Both 256x192 planes rotate clockwise.
     void decode(byte[] frame) {
-        decode(frame, detectPlaneWidth(frame));
-    }
-
-    void decode(byte[] frame, int planeWidth) {
         if (frame.length != FRAME_BYTES) throw new IllegalArgumentException("帧长度错误");
         contributors = 0;
         for (int i = 0; i < COUNT; i++) {
-            int dest = planeWidth == WIDTH ? i : (i % HEIGHT) * WIDTH + WIDTH - 1 - i / HEIGHT;
+            int dest = (i % HEIGHT) * WIDTH + WIDTH - 1 - i / HEIGHT;
             int src = 2 * i;
             luminance[dest] = intensity(frame, i) >> 6;
             int t = (frame[src + PLANE] & 255) | ((frame[src + PLANE + 1] & 255) << 8);
             raw[dest] = t == 65535 ? 0 : t;
+            display[dest] = raw[dest];
         }
         // Median filter the temperature plane only. Do not infer degrees
         // from picture brightness, even if a sensor has no valid readings.
@@ -74,6 +58,7 @@ final class ThermalFrame {
         System.arraycopy(readings, 0, copy.readings, 0, COUNT);
         System.arraycopy(luminance, 0, copy.luminance, 0, COUNT);
         System.arraycopy(raw, 0, copy.raw, 0, COUNT);
+        System.arraycopy(display, 0, copy.display, 0, COUNT);
         copy.contributors = contributors;
         if (contributors > 0) System.arraycopy(detail, 0, copy.detail, 0, detail.length);
         copy.summarize();

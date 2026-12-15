@@ -27,7 +27,8 @@ final class ThermalView extends View {
     boolean useDetail;
     final TemperatureScale scaleRange = new TemperatureScale();
     private static final int MISSING = 0xff30333a;
-    volatile boolean superResolution = true;
+    enum Mode { NATIVE, SUPER, Y14 }
+    volatile Mode mode = Mode.SUPER;
     private final Matrix transform = new Matrix(), inverse = new Matrix();
     private final float[] xy = new float[2];
     private static final class Mark {
@@ -145,28 +146,29 @@ final class ThermalView extends View {
             setContentDescription(next == null ? "插入探头后，点击右上角连接设备" : "热图，轻触测温，双指缩放，双击复位");
             requestLayout();
         }
+        boolean advance = frame != next && !frozen;
         frame = next;
-        if (next == null) useDetail = false;
+        if (next == null) {
+            useDetail = false;
+            scaleRange.resetAuto();
+        }
         if (next != null) {
             for (int i = 0; i < tones.length; i++) {
                 int color = palette.colors[adjust(i)];
                 if (tones[i] != color) spectrum = null;
                 tones[i] = color;
             }
-            scaleRange.follow(next.stats);
-            useDetail = superResolution && next.contributors > 0
-                    && next.stats.count > 0 && scaleRange.high > scaleRange.low;
+            if (advance || scaleRange.high <= scaleRange.low) scaleRange.follow(next.stats);
+            useDetail = mode == Mode.SUPER && next.contributors > 0 && next.stats.count > 0;
+            boolean intensity = mode == Mode.Y14 || (next.stats.count == 0 && !scaleRange.absolute);
             for (int i = 0; i < COUNT; i++) {
-                int level = scaleRange.level(next.readings[i]);
-                if (level < 0 && !scaleRange.absolute) level = next.luminance[i];
+                int level = intensity ? next.luminance[i] : scaleRange.level(next.display[i]);
                 levels[i] = level;
                 if (!useDetail) pixels[i] = level < 0 ? MISSING : tones[level];
             }
             if (useDetail) {
                 for (int i = 0; i < next.detail.length; i++) {
                     int level = scaleRange.level(next.detail[i]);
-                    if (level < 0 && !scaleRange.absolute)
-                        level = next.luminance[(i / (4 * WIDTH)) * WIDTH + (i / 2) % WIDTH];
                     pixels[i] = level < 0 ? MISSING : tones[level];
                 }
                 enhanced.setPixels(pixels, 0, WIDTH*2, 0, 0, WIDTH*2, HEIGHT*2);
@@ -380,7 +382,7 @@ final class ThermalView extends View {
             tag(c, notice, w/2, h-27, w, h, Control.AMBER);
         }
         if (overlays) {
-            if (showScale) {
+            if (showScale && mode != Mode.Y14 && frame.stats.count > 0) {
                 drawScale(c, w, h);
                 reserve(w-47,h/2-100,w,h/2+100);
             }

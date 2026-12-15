@@ -126,11 +126,14 @@ final class Dashboard extends ViewGroup {
         usb.setContentDescription(label);
         usb.invalidate();
         info.update();
-        color.active = viewer.scaleRange.absolute;
-        color.setContentDescription("调色板，" + (color.active ? "绝对温标" : "自动温标"));
+        boolean y14 = viewer.mode == ThermalView.Mode.Y14;
+        color.active = !y14 && viewer.scaleRange.absolute;
+        color.setContentDescription("调色板，" + (y14 ? "原图亮度" : color.active ? "绝对温标" : "自动温标"));
         color.invalidate();
-        sr.active = viewer.superResolution;
-        sr.setContentDescription(sr.active ? "热成像超分，已开启 2 倍" : "热成像超分，已关闭");
+        sr.active = viewer.mode == ThermalView.Mode.SUPER;
+        sr.icon = y14 ? Y14 : SR;
+        sr.label = y14 ? "原图" : "超分";
+        sr.setContentDescription(y14 ? "成像模式，Y14 原图" : sr.active ? "热成像超分，已开启 2 倍" : "热成像超分，已关闭");
         sr.invalidate();
         rotate.setEnabled(viewer.frame != null);
         rotate.setAlpha(rotate.isEnabled() ? 1 : .48f);
@@ -191,7 +194,8 @@ final class Dashboard extends ViewGroup {
                 since = 0;
                 rate = "— FPS";
             }
-            if (!viewer.superResolution) mode = "";
+            if (viewer.mode == ThermalView.Mode.Y14) mode = "Y14 原图";
+            else if (viewer.mode == ThermalView.Mode.NATIVE) mode = "";
             else if (viewer.frame == null) mode = "超分 512×384";
             else if (contributors == 0) mode = "原生显示";
             else mode = contributors > 1 ? "多帧 512×384" : "单帧 512×384";

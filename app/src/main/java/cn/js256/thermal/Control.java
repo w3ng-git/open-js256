@@ -10,7 +10,7 @@ import android.view.View;
 /** Consistent 24-unit icon grid for the camera controls. */
 final class Control extends View {
     static final int INK = 0xfff8f8fa, AMBER = 0xffffb04b, MUTED = 0xffa8aab4;
-    enum Icon { BRAND, USB, SLIDERS, PALETTE, METER, SR, PAUSE, PLAY, ROTATE, ALBUM, PHOTO, VIDEO, STOP }
+    enum Icon { BRAND, USB, SLIDERS, PALETTE, METER, SR, Y14, PAUSE, PLAY, ROTATE, ALBUM, PHOTO, VIDEO, STOP }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final Rect thumbnailCrop = new Rect();
@@ -153,12 +153,12 @@ final class Control extends View {
                 paint.setStrokeWidth(5.6f);
                 c.drawCircle(12, 12, 8.1f, paint);
             }
-            case SR -> {
+            case SR, Y14 -> {
                 c.drawRoundRect(0, 3, 24, 21, 5, 5, paint);
                 paint.setStyle(Paint.Style.FILL);
-                paint.setTextSize(12);
+                paint.setTextSize(icon == Icon.Y14 ? 10 : 12);
                 paint.setFakeBoldText(true);
-                c.drawText("2×", 12, 16, paint);
+                c.drawText(icon == Icon.Y14 ? "Y14" : "2×", 12, 16, paint);
             }
             case METER -> {
                 for (int i = 0; i < 4; i++) {

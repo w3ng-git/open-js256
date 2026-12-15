@@ -9,13 +9,13 @@
 enum { W = 192, H = 256, N = W*H, STRIDE = 2*W, PREVIOUS = 3, RADIUS = 4 };
 
 typedef struct {
-    int previous[PREVIOUS][N];
+    float previous[PREVIOUS][N];
     int available;
     float field[4*N], correction[4*N], weight[4*N];
 } Workspace;
 
 typedef struct {
-    const int *samples;
+    const float *samples;
     float dx, dy;
 } Observation;
 
@@ -25,23 +25,23 @@ static float clamp(float value, float low, float high) {
 
 // Search for a small hand displacement. A robust cost limits the influence
 // of objects moving independently of the background.
-static float mismatch(const int *current, const int *past, int dx, int dy) {
-    int sum = 0, valid = 0;
+static float mismatch(const float *current, const float *past, int dx, int dy) {
+    float sum = 0;
+    int valid = 0;
     for (int y = 6; y < H-6; y += 4) {
         for (int x = 6; x < W-6; x += 4) {
             int i = y*W+x;
-            int a = current[i], b = past[i+dy*W+dx];
+            float a = current[i], b = past[i+dy*W+dx];
             if (!a || !b) continue;
-            int diff = a > b ? a-b : b-a;
-            sum += diff > 24 ? 24 : diff;
+            sum += fminf(fabsf(a-b), 24.f);
             valid++;
         }
     }
-    return valid < 1200 ? INFINITY : (float)sum / valid;
+    return valid < 1200 ? INFINITY : sum / valid;
 }
 
-static bool align(const int *current, Observation *obs) {
-    const int *past = obs->samples;
+static bool align(const float *current, Observation *obs) {
+    const float *past = obs->samples;
     float best = mismatch(current, past, 0, 0);
     int sx = 0, sy = 0;
     for (int y = -RADIUS; y <= RADIUS; y++) {
@@ -63,7 +63,7 @@ static bool align(const int *current, Observation *obs) {
     for (int y = 6; y < H-6; y += 2) {
         for (int x = 6; x < W-6; x += 2) {
             int i = y*W+x;
-            const int *p = past+i+sy*W+sx;
+            const float *p = past+i+sy*W+sx;
             if (!current[i] || !p[0] || !p[-1] || !p[1] || !p[-W] || !p[W]) continue;
             float gx = (p[1]-p[-1])*0.5f, gy = (p[W]-p[-W])*0.5f;
             float delta = current[i]-p[0];
@@ -88,19 +88,19 @@ static bool align(const int *current, Observation *obs) {
 }
 
 // Seed the grid at the correct half-pixel offset. Ignore missing neighbours.
-static void initialize(float *field, const int *current) {
+static void initialize(float *field, const float *current) {
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
             int i = y*W+x;
-            int center = current[i];
+            float center = current[i];
             for (int v = 0; v < 2; v++) {
                 int iy = y + (v ? 1 : -1);
                 if (iy < 0 || iy >= H) iy = y;
                 for (int u = 0; u < 2; u++) {
                     int ix = x + (u ? 1 : -1);
                     if (ix < 0 || ix >= W) ix = x;
-                    int a = current[y*W+ix], b = current[iy*W+x], c = current[iy*W+ix];
-                    int sum = 9*center + 3*(a ? a : center) + 3*(b ? b : center) + (c ? c : center);
+                    float a = current[y*W+ix], b = current[iy*W+x], c = current[iy*W+ix];
+                    float sum = 9*center + 3*(a ? a : center) + 3*(b ? b : center) + (c ? c : center);
                     field[(2*y+v)*STRIDE+2*x+u] = center ? sum / 16.f : 0.f;
                 }
             }
@@ -121,7 +121,7 @@ static void project(Workspace *w, const Observation *obs, bool reference) {
         if (row < 0 || row+1 >= 2*H) continue;
         for (int x = 0; x < W; x++) {
             int col = 2*x+left;
-            int sample = obs->samples[y*W+x];
+            float sample = obs->samples[y*W+x];
             if (!sample || col < 0 || col+1 >= STRIDE) continue;
             int first = row*STRIDE+col;
             const float *p = w->field+first;
@@ -145,8 +145,69 @@ static void project(Workspace *w, const Observation *obs, bool reference) {
     }
 }
 
-static int reconstruct(Workspace *w, const int *current, float *output, bool reset) {
-    if (reset) w->available = 0;
+// A 2x2 diagonal difference cancels linear ramps and axis-aligned edges.
+// Its median absolute value is about 1.35 sigma for independent Gaussian noise.
+// Sample a sparse grid and bound the range to 0.375..1.5 C.
+static float noise_range(const float *current) {
+    int histogram[7] = {0};
+    int count = 0;
+    for (int y = 0; y < H-1; y += 5) {
+        for (int x = 0; x < W-1; x += 5) {
+            const float *p = current + y*W+x;
+            if (!p[0] || !p[1] || !p[W] || !p[W+1]) continue;
+            float residual = fabsf((p[0]-p[1]) - (p[W]-p[W+1]));
+            histogram[(int)fminf(6, residual+.5f)]++;
+            count++;
+        }
+    }
+    int cumulative = 0;
+    for (int i = 0; i <= 6; i++) {
+        cumulative += histogram[i];
+        if (2*cumulative >= count) return fmaxf(6, 4*i);
+    }
+    return 6;
+}
+
+// Smooth flat regions without averaging across sharp edges or isolated hot spots.
+// Reuse the reconstruction scratch buffer before building the 2x grid.
+static void denoise(Workspace *w, float *current) {
+    float *filtered = w->field;
+    float slope = 2.f/noise_range(current);
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            int i = y*W+x;
+            float center = current[i];
+            if (!center) {
+                filtered[i] = 0;
+                continue;
+            }
+            float sum = 0, weight = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                if (y+dy < 0 || y+dy >= H) continue;
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (x+dx < 0 || x+dx >= W) continue;
+                    float sample = current[i+dy*W+dx];
+                    if (!sample) continue;
+                    float difference = fabsf(sample-center);
+                    float confidence = clamp(2.f - difference*slope, 0, 1);
+                    sum += confidence*sample;
+                    weight += confidence;
+                }
+            }
+            float value = sum/weight;
+            // Limit history to stable pixels. A change of 0.25 C or more
+            // immediately replaces the previous value, even on a static camera.
+            if (w->available && w->previous[0][i]) {
+                float delta = w->previous[0][i]-value;
+                value += .6f*fmaxf(0, 1.f-delta*delta/16.f)*delta;
+            }
+            filtered[i] = value;
+        }
+    }
+    memcpy(current, filtered, N*sizeof(float));
+}
+
+static int reconstruct(Workspace *w, const float *current, float *output) {
     Observation frames[1+PREVIOUS] = {{current, 0, 0}};
     int count = 1;
     for (int n = 0; n < w->available; n++) {
@@ -168,13 +229,13 @@ static int reconstruct(Workspace *w, const int *current, float *output, bool res
     for (int y = 0; y < H; y++) {
         for (int x = 0; x < W; x++) {
             int i = y*W+x;
-            int low = current[i], high = current[i];
+            float low = current[i], high = current[i];
             if (low) {
                 for (int dy = -1; dy <= 1; dy++) {
                     if (y+dy < 0 || y+dy >= H) continue;
                     for (int dx = -1; dx <= 1; dx++) {
                         if (x+dx < 0 || x+dx >= W) continue;
-                        int value = current[i+dy*W+dx];
+                        float value = current[i+dy*W+dx];
                         if (value && value < low) low = value;
                         if (value > high) high = value;
                     }
@@ -187,9 +248,6 @@ static int reconstruct(Workspace *w, const int *current, float *output, bool res
             }
         }
     }
-    memmove(w->previous[1], w->previous[0], (PREVIOUS-1)*sizeof(w->previous[0]));
-    memcpy(w->previous[0], current, sizeof(w->previous[0]));
-    if (w->available < PREVIOUS) w->available++;
     return count;
 }
 
@@ -203,21 +261,29 @@ JNIEXPORT jint JNICALL Java_cn_js256_thermal_ThermalFusion_capacity(JNIEnv *env,
 }
 
 JNIEXPORT jint JNICALL Java_cn_js256_thermal_ThermalFusion_process(
-        JNIEnv *env, jclass cls, jobject memory, jintArray samples, jfloatArray output, jboolean reset) {
+        JNIEnv *env, jclass cls, jobject memory, jfloatArray samples, jfloatArray output,
+        jboolean reset, jboolean frozen) {
     (void)cls;
     Workspace *w = (*env)->GetDirectBufferAddress(env, memory);
     if (!w || (*env)->GetDirectBufferCapacity(env, memory) < (jlong)sizeof(*w)
             || (*env)->GetArrayLength(env, samples) != N
-            || (*env)->GetArrayLength(env, output) != 4*N) return 0;
-    jint *in = (*env)->GetIntArrayElements(env, samples, NULL);
+            || (output && (*env)->GetArrayLength(env, output) != 4*N)) return 0;
+    jfloat *in = (*env)->GetFloatArrayElements(env, samples, NULL);
     if (!in) return 0;
-    jfloat *out = (*env)->GetFloatArrayElements(env, output, NULL);
+    if (reset) w->available = 0;
+    if (!frozen) denoise(w, in);
+    jfloat *out = output ? (*env)->GetFloatArrayElements(env, output, NULL) : NULL;
     int used = 0;
     if (out) {
-        used = reconstruct(w, in, out, reset);
+        used = reconstruct(w, in, out);
         (*env)->ReleaseFloatArrayElements(env, output, out, 0);
     }
-    (*env)->ReleaseIntArrayElements(env, samples, in, JNI_ABORT);
+    if (!frozen) {
+        memmove(w->previous[1], w->previous[0], (PREVIOUS-1)*sizeof(w->previous[0]));
+        memcpy(w->previous[0], in, sizeof(w->previous[0]));
+        if (w->available < PREVIOUS) w->available++;
+    }
+    (*env)->ReleaseFloatArrayElements(env, samples, in, 0);
     return used;
 }
 #endif

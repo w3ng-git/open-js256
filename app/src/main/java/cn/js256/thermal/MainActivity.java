@@ -14,6 +14,7 @@ import android.view.*;
 import android.widget.*;
 import java.util.List;
 import java.util.Locale;
+import cn.js256.thermal.ThermalView.Mode;
 
 public final class MainActivity extends Activity implements UsbStream.Listener {
     private static final String USB_GRANT = "cn.js256.thermal.USB_GRANT";
@@ -38,7 +39,6 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     private UsbDevice waiting;
     private boolean started, cameraAsked;
     private String state = "连接设备";
-    private final ThermalFusion fusion = new ThermalFusion();
     private ProbeSettings probe;
     private static final List<String> UNITS = List.of("°C","°F","K");
     private Captures captures;
@@ -62,7 +62,8 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         view.coldest = prefs.getBoolean("coldest",oldExtremes);
         view.center = prefs.getBoolean("center",true);
         view.showScale = prefs.getBoolean("scale",true);
-        view.superResolution = prefs.getBoolean("fusion",true);
+        view.mode = prefs.getBoolean("y14",false) ? Mode.Y14
+                : prefs.getBoolean("fusion",true) ? Mode.SUPER : Mode.NATIVE;
         if (prefs.getBoolean("absolute",false))
             view.scaleRange.setLimits(prefs.getFloat("lower",0),prefs.getFloat("upper",0));
         view.timestamp = prefs.getBoolean("timestamp",false);
@@ -256,7 +257,6 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             probe.dismiss();
             probe = null;
         }
-        fusion.clear();
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
@@ -285,9 +285,11 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     @Override public void frame(UsbStream source, ThermalFrame frame) {
-        if (view.superResolution && !source.stopped) fusion.apply(source,frame);
+        if (source.stopped) return;
+        String notice = source.fusion.apply(frame,view.mode == Mode.SUPER);
         runOnUiThread(() -> {
             if (source != stream || source.stopped) return;
+            if (notice != null) toast(notice);
             long now = SystemClock.elapsedRealtime();
             if (view.frame == null) {
                 firstFrameAt = now;
@@ -314,8 +316,12 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     @Override public void calibrated(UsbStream source, boolean ok) {
         runOnUiThread(() -> {
             if (stream != source) return;
-            if (ok) fusion.clear();
-            toast(ok ? "已发送快门校正指令" : "校正请求失败");
+            if (ok) {
+                boolean hadReference = source.fusion.hasReference() || source.fusion.collecting();
+                source.fusion.clearReference();
+                if (!view.frozen) view.scaleRange.resetAuto();
+                toast(hadReference ? "已发送快门校正指令，已清除固定图案校正" : "已发送快门校正指令");
+            } else toast("校正请求失败");
         });
     }
 
@@ -397,6 +403,10 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     private void scaleChoice(Panel panel) {
+        if (view.mode == Mode.Y14) {
+            panel.choice("Y14 原图按亮度上色  ·  切换成像模式",false,this::resolution);
+            return;
+        }
         String label = "自动温标  ·  可切换为绝对温标";
         if (view.scaleRange.absolute) {
             label = "绝对温标  ·  " + ThermalFrame.value(view.scaleRange.low,view.unit()) + " 至 "
@@ -409,8 +419,9 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         Panel panel = new Panel(this,"温标范围");
         TemperatureScale range = view.scaleRange;
         String unit = view.unit();
-        panel.choice("自动温标  ·  每帧最低至最高温",!range.absolute,() -> {
+        panel.choice("自动温标  ·  最小跨度 4 °C",!range.absolute,() -> {
             range.absolute = false;
+            range.resetAuto();
             prefs.edit().putBoolean("absolute",false).apply();
             view.update(view.frame);
             refresh();
@@ -485,23 +496,55 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     void resolution() {
-        Panel panel = new Panel(this,"热成像超分");
-        panel.choice("原生    256 × 192",!view.superResolution,() -> setResolution(false));
-        panel.choice("2× 超分    512 × 384",view.superResolution,() -> setResolution(true));
-        panel.note("在上色前，利用手持时的细微位移对齐最多 4 帧温度数据。位移不足或画面变化过快时，仅使用当前帧。");
-        panel.note("测温、提醒和 CSV 始终使用探头原生的 49,152 个采样点。");
+        Panel panel = new Panel(this,"成像模式");
+        panel.choice("原生    256 × 192",view.mode == Mode.NATIVE,() -> setMode(Mode.NATIVE));
+        panel.choice("2× 超分    512 × 384",view.mode == Mode.SUPER,() -> setMode(Mode.SUPER));
+        panel.choice("Y14 原图    256 × 192",view.mode == Mode.Y14,() -> setMode(Mode.Y14));
+        panel.note("原生和超分自动降噪。Y14 按亮度上色，暂停温标。冻结后可切换模式对比同一帧。");
+        if (stream != null && view.frame != null) {
+            String status = stream.fusion.collecting() ? "采集中" :
+                    stream.fusion.hasReference() ? "已标定" : "未标定";
+            panel.choice("固定图案校正  ·  " + status + "   ›",false,this::flatFieldOptions);
+        }
         panel.show();
     }
 
-    private void setResolution(boolean enabled) {
-        if (view.superResolution == enabled) return;
-        view.superResolution = enabled;
-        fusion.clear();
-        if (enabled && view.frozen && view.frame != null && view.frame.contributors == 0)
-            fusion.apply(null,view.frame);
+    private void setMode(Mode mode) {
+        if (view.mode == mode) return;
+        view.mode = mode;
+        if (mode == Mode.SUPER && stream != null && view.frozen && view.frame != null && view.frame.contributors == 0)
+            stream.fusion.enlargeFrozen(view.frame);
         view.update(view.frame);
-        prefs.edit().putBoolean("fusion",enabled).apply();
+        prefs.edit().putBoolean("fusion",mode == Mode.SUPER).putBoolean("y14",mode == Mode.Y14).apply();
         refresh();
+    }
+
+    private void flatFieldOptions() {
+        UsbStream source = stream;
+        if (source == null || view.frame == null) return;
+        Panel panel = new Panel(this,"固定图案校正");
+        panel.note("预热后让温度均匀的哑光平面填满画面，避开边缘和反光。采集 " + FlatField.FRAMES + " 帧期间请保持稳定。");
+        panel.note("校正仅用于本次连接的原生和超分画面。重新连接或手动快门校正会清除标定。");
+        if (!source.fusion.collecting()) {
+            panel.choice(source.fusion.hasReference() ? "重新采集" : "开始采集",true,() -> {
+                if (stream != source || view.frame == null) return;
+                if (view.frozen) toast("请先继续取景");
+                else if (view.mode == Mode.Y14) toast("请先切换至原生或超分模式");
+                else if (view.warmupSeconds > 0) toast("请等待预热结束");
+                else {
+                    source.fusion.startReference();
+                    toast("正在采集均匀平面，请保持稳定");
+                }
+            });
+        }
+        if (source.fusion.collecting() || source.fusion.hasReference()) {
+            panel.choice(source.fusion.collecting() ? "停止采集并清除校正" : "清除校正",false,() -> {
+                if (stream != source) return;
+                source.fusion.clearReference();
+                toast(view.frozen ? "继续取景后生效" : "已清除固定图案校正");
+            });
+        }
+        panel.show();
     }
 
     private void probeOptions() {
@@ -563,7 +606,7 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
                 .putBoolean("timestamp",view.timestamp).putBoolean("jpeg",view.jpeg)
                 .putInt("brightness",view.brightness).putInt("contrast",view.contrast)
                 .putInt("alarm",view.alarm).putString("palette",view.palette.name())
-                .putBoolean("fusion",view.superResolution).apply();
+                .putBoolean("fusion",view.mode == Mode.SUPER).putBoolean("y14",view.mode == Mode.Y14).apply();
     }
 
     private void resetDisplay() {
@@ -574,16 +617,18 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         view.flip(false,false);
         orientPreview();
         view.hottest = view.coldest = view.scaleRange.absolute = false;
+        view.scaleRange.resetAuto();
+        if (stream != null) stream.fusion.clearReference();
         prefs.edit().remove("absolute").remove("lower").remove("upper").apply();
         view.showScale = view.center = view.overlays = true;
         view.palette(Palette.IRON);
-        setResolution(true);
+        setMode(Mode.SUPER);
         refresh();
         saveDisplay();
     }
 
     private void about() {
-        Panel panel = new Panel(this,"JS256 热成像  ·  1.2");
+        Panel panel = new Panel(this,"JS256 热成像  ·  1.3");
         panel.note("连接或恢复取景后，请预热约 10 秒再测温。预热期间读数可能有偏差。");
         panel.note("USB-C 热成像探头  ·  256 × 192\nAndroid 16 及以上  ·  arm64");
         panel.note("照片和无声录像保存到系统相册中的 JS256 目录。温度矩阵保存到 Download/JS256。");

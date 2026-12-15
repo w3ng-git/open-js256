@@ -42,7 +42,7 @@ final class UsbStream implements Runnable {
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final byte[] packetCopy = new byte[ThermalFrame.FRAME_BYTES];
     private final ThermalFrame[] buffers = {new ThermalFrame(), new ThermalFrame()};
-    private int planeWidth;
+    final ThermalFusion fusion = new ThermalFusion();
     private int next;
 
     UsbStream(UsbManager manager, UsbDevice device, Listener listener) {
@@ -197,10 +197,9 @@ final class UsbStream implements Runnable {
     }
 
     private void decodeFrame() {
-        if (planeWidth == 0) planeWidth = ThermalFrame.detectPlaneWidth(packetCopy);
         ThermalFrame target = buffers[next];
         next ^= 1;
-        target.decode(packetCopy, planeWidth);
+        target.decode(packetCopy);
         if (!stopped && !Thread.currentThread().isInterrupted()) listener.frame(this, target);
     }
 
