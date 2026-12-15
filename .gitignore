@@ -1,0 +1,26 @@
+/.gradle/
+/.idea/
+**/build/
+**/.cxx/
+**/.externalNativeBuild/
+/local.properties
+/.signing/
+*.apk
+*.apk.1
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+/keystore.properties
+/signing.properties
+/.env
+.DS_Store
+
+# Local device analysis and archived screenshots
+/JS256-检查报告.md
+/preview/*
+!/preview/JS256-1.1-home.png
+!/preview/JS256-1.1-palette.png
+!/preview/JS256-1.1-range.png

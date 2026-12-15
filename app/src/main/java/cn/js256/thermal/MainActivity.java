@@ -1,0 +1,542 @@
+package cn.js256.thermal;
+
+import android.Manifest;
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.hardware.display.DisplayManager;
+import android.hardware.usb.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.view.*;
+import android.widget.*;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.*;
+
+public final class MainActivity extends Activity implements UsbStream.Listener {
+    private static final String USB_GRANT = "cn.js256.thermal.USB_GRANT";
+    private final ExecutorService transfers = Executors.newSingleThreadExecutor();
+    private UsbManager manager;
+    private DisplayManager displays;
+    private int mountTurns;
+    private final DisplayManager.DisplayListener orientation = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            if (getDisplay().getDisplayId() == id) orientPreview();
+        }
+    };
+    private UsbStream stream;
+    private UsbDevice waiting;
+    private boolean started, cameraAsked;
+    private String state = "连接设备";
+    private final ThermalFusion fusion = new ThermalFusion();
+    private ProbeSettings probe;
+    private static final List<String> UNITS = List.of("°C","°F","K");
+    private Captures captures;
+    private ThermalView view;
+    private SharedPreferences prefs;
+    Dashboard ui;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        manager = getSystemService(UsbManager.class);
+        displays = getSystemService(DisplayManager.class);
+        ui = new Dashboard(this);
+        view = ui.viewer;
+        setContentView(ui);
+        captures = new Captures(this);
+        prefs = getSharedPreferences("display",MODE_PRIVATE);
+        String oldUnit = prefs.getBoolean("fahrenheit",false) ? "°F" : "°C";
+        view.temperatureUnit = prefs.getString("unit",oldUnit);
+        boolean oldExtremes = prefs.getBoolean("extremes",false);
+        view.hottest = prefs.getBoolean("hottest",oldExtremes);
+        view.coldest = prefs.getBoolean("coldest",oldExtremes);
+        view.center = prefs.getBoolean("center",true);
+        view.showScale = prefs.getBoolean("scale",true);
+        view.superResolution = prefs.getBoolean("fusion",true);
+        if (prefs.getBoolean("absolute",false))
+            view.scaleRange.setLimits(prefs.getFloat("lower",0),prefs.getFloat("upper",0));
+        view.timestamp = prefs.getBoolean("timestamp",false);
+        view.jpeg = prefs.getBoolean("jpeg",false);
+        mountTurns = prefs.getInt("mountTurns",0);
+        view.flipX = prefs.getBoolean("mirror",false);
+        view.flipY = prefs.getBoolean("flip",false);
+        view.brightness = prefs.getInt("brightness",0);
+        view.contrast = prefs.getInt("contrast",100);
+        view.alarm = prefs.getInt("alarm",0);
+        view.palette(Palette.valueOf(prefs.getString("palette","IRON")));
+        refresh();
+        IntentFilter filter = new IntentFilter(USB_GRANT);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        registerReceiver(events, filter, RECEIVER_NOT_EXPORTED);
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        started = true;
+        displays.registerDisplayListener(orientation,new Handler(Looper.getMainLooper()));
+        orientPreview();
+        captures.gallery(false);
+        UsbDevice attached = device();
+        if (waiting != null && !waiting.equals(attached)) waiting = null;
+        if (attached != null) connect(false);
+        else if (view.frame != null) message("设备已断开");
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (started && UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(intent.getAction())) connect(false);
+    }
+
+    @Override protected void onStop() {
+        started = false;
+        displays.unregisterDisplayListener(orientation);
+        closeStream();
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        unregisterReceiver(events);
+        transfers.shutdown();
+        captures.close();
+        super.onDestroy();
+    }
+
+    private UsbDevice device() {
+        if (manager != null) {
+            for (UsbDevice d : manager.getDeviceList().values()) if (UsbStream.matches(d)) return d;
+        }
+        return null;
+    }
+
+    private final BroadcastReceiver events = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            String action = intent.getAction();
+            if (USB_GRANT.equals(action)) {
+                UsbDevice requested = waiting;
+                waiting = null;
+                if (started && requested != null && requested.equals(device())) {
+                    if (manager.hasPermission(requested)) connect(false);
+                    else message("USB 授权未通过");
+                }
+                return;
+            }
+            if (!started) return;
+            if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
+                if (device() != null) connect(false);
+            } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
+                UsbDevice removed = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice.class);
+                if (removed != null && (removed.equals(waiting) || stream != null && removed.equals(stream.device))) {
+                    waiting = null;
+                    message("设备已断开");
+                }
+            }
+        }
+    };
+
+    private static String usbId(UsbDevice device) {
+        return String.format(Locale.ROOT, "%04X:%04X", device.getVendorId(), device.getProductId());
+    }
+
+    void connect(boolean user) {
+        UsbDevice target = device();
+        if (user && (target == null || stream != null)) {
+            Panel panel = new Panel(this,"USB 设备");
+            if (target == null) {
+                panel.note("请插入 JS256 热成像探头。若手机未识别，可在 vivo 系统设置中搜索并打开 OTG，再重新插入。");
+                if (manager != null) {
+                    for (UsbDevice usb : manager.getDeviceList().values()) {
+                        for (int i = 0; i < usb.getInterfaceCount(); i++) {
+                            if (usb.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_VIDEO) {
+                                panel.note("检测到其他 USB 视频设备  " + usbId(usb) + "，预期 0BDA:3901。");
+                                break;
+                            }
+                        }
+                    }
+                }
+                panel.choice("重新检测",true,() -> {
+                    if (device() == null) toast("未检测到 JS256");
+                    else connect(false);
+                });
+            } else {
+                panel.note("JS256  ·  256 × 192  ·  USB " + usbId(target));
+                panel.choice("探头设置",false,this::probeOptions);
+                panel.choice("重新连接",true,() -> { closeStream(); connect(false); });
+            }
+            panel.show();
+            return;
+        }
+        if (!started || target == null || stream != null || waiting != null || cameraAsked) return;
+        closeStream();
+        view.reset();
+        view.frozen = false;
+        view.update(null);
+        state = "连接中";
+        view.status = "正在连接 JS256";
+        refresh();
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (user && prefs.getBoolean("asked",false) && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                Panel panel = new Panel(this,"允许相机权限");
+                panel.note("Android 需要相机权限才能访问 USB 视频探头。请在应用权限中允许使用相机。");
+                panel.choice("打开应用设置",true,() -> startActivity(new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));
+                panel.show();
+                message("等待相机权限");
+            } else {
+                cameraAsked = true;
+                prefs.edit().putBoolean("asked",true).apply();
+                requestPermissions(new String[]{Manifest.permission.CAMERA},1);
+            }
+            return;
+        }
+        try {
+            if (!manager.hasPermission(target)) {
+                waiting = target;
+                PendingIntent callback = PendingIntent.getBroadcast(this,0,
+                        new Intent(USB_GRANT).setPackage(getPackageName()),
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+                manager.requestPermission(target,callback);
+                return;
+            }
+            stream = new UsbStream(manager,target,this);
+            transfers.execute(stream);
+        } catch (RuntimeException error) {
+            waiting = null;
+            message("无法获得 USB 访问权限");
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] names, int[] grants) {
+        super.onRequestPermissionsResult(code,names,grants);
+        if (code == 1) {
+            cameraAsked = false;
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) {
+                if (device() == null) message("请连接 JS256");
+                else connect(false);
+            } else message("连接探头需要相机权限");
+        }
+    }
+
+    private void closeStream() {
+        captures.stop();
+        if (stream != null) {
+            stream.stopped = true;
+            stream = null;
+        }
+        if (probe != null) {
+            probe.dismiss();
+            probe = null;
+        }
+        fusion.clear();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void message(String detail) {
+        closeStream();
+        state = "连接设备";
+        view.status = detail == null ? "设备连接失败" : detail;
+        view.frozen = false;
+        view.update(null);
+        refresh();
+    }
+
+    @Override public void frame(UsbStream source, ThermalFrame frame) {
+        if (view.superResolution && !source.stopped) fusion.apply(source,frame);
+        runOnUiThread(() -> {
+            if (source != stream) return;
+            if (view.frame == null) {
+                state = "已连接";
+                view.status = "";
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+            if (!view.frozen) view.update(frame);
+            ui.frameArrived(SystemClock.elapsedRealtime());
+            source.displayed();
+            if (!ui.usb.active) refresh();
+        });
+    }
+
+    @Override public void failed(UsbStream source, String reason) {
+        runOnUiThread(() -> { if (stream == source) message(reason); });
+    }
+
+    @Override public void calibrated(UsbStream source, boolean ok) {
+        if (ok) fusion.clear();
+        runOnUiThread(() -> { if (stream == source) toast(ok ? "已发送快门校正指令" : "校正请求失败"); });
+    }
+
+    void refresh() {
+        ui.state(state,stream != null && view.frame != null);
+    }
+
+    void toast(String message) {
+        if (!isDestroyed()) Toast.makeText(this,message,Toast.LENGTH_SHORT).show();
+    }
+
+    // Decode already normalizes the JS256 plane to portrait. Display rotation
+    // is counterclockwise, while Canvas rotates clockwise in screen coordinates.
+    private void orientPreview() {
+        int turns = (mountTurns + 4 - getDisplay().getRotation()) % 4;
+        view.orient(turns);
+        ui.rotate.active = mountTurns != 0;
+        ui.rotate.label = mountTurns == 0 ? "旋转" : "+" + (90 * mountTurns) + "°";
+        ui.rotate.setContentDescription("顺时针旋转 90 度，当前偏转 " + (90 * mountTurns) + " 度");
+        ui.rotate.invalidate();
+    }
+
+    void rotate() {
+        mountTurns = (mountTurns + 1) % 4;
+        prefs.edit().putInt("mountTurns",mountTurns).apply();
+        orientPreview();
+    }
+
+    void freeze() {
+        if (view.frame == null) return;
+        view.frozen = !view.frozen;
+        if (view.frozen) view.update(view.frame.snapshot());
+        view.invalidate();
+        refresh();
+    }
+
+    void snapshot() {
+        ui.photo.performHapticFeedback(HapticFeedbackConstants.CONFIRM);
+        captures.photo();
+    }
+
+    void video() { captures.toggle(); }
+
+    void gallery() { captures.gallery(true); }
+
+    void showGallery(List<Uri> uris, List<Bitmap> images) {
+        Panel panel = new Panel(this,"最近拍摄");
+        if (images.isEmpty()) panel.note("拍照或录像后，作品会保存在系统相册的 JS256 目录。");
+        LinearLayout row = null;
+        for (int i = 0; i < images.size(); i++) {
+            if (i % 3 == 0) row = panel.row(140);
+            Uri uri = uris.get(i);
+            boolean video = uri.getPath().contains("/video/");
+            panel.tile(row,images.get(i),video ? "▶ 视频" : "照片",false,() -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri,getContentResolver().getType(uri))
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                } catch (ActivityNotFoundException e) {
+                    toast("请在系统相册中查看");
+                }
+            });
+        }
+        for (int i = images.size(); i % 3 != 0; i++) row.addView(new View(this),panel.flex());
+        panel.show();
+    }
+
+    void palettes() {
+        Panel panel = new Panel(this,"调色板");
+        scaleChoice(panel);
+        LinearLayout row = null;
+        for (Palette p : Palette.values()) {
+            if (p.ordinal() % 4 == 0) row = panel.row(122);
+            panel.tile(row,view.thumbnail(p),p.title,p == view.palette,() -> {
+                view.palette(p);
+                prefs.edit().putString("palette",p.name()).apply();
+            });
+        }
+        panel.show();
+    }
+
+    private void scaleChoice(Panel panel) {
+        String label = "自动温标  ·  可切换为绝对温标";
+        if (view.scaleRange.absolute) {
+            label = "绝对温标  ·  " + ThermalFrame.value(view.scaleRange.low,view.unit()) + " 至 "
+                    + ThermalFrame.value(view.scaleRange.high,view.unit()) + " " + view.unit();
+        }
+        panel.choice(label + "   ›",view.scaleRange.absolute,this::scaleOptions);
+    }
+
+    private void scaleOptions() {
+        Panel panel = new Panel(this,"温标范围");
+        TemperatureScale range = view.scaleRange;
+        String unit = view.unit();
+        panel.choice("自动温标  ·  每帧最低至最高温",!range.absolute,() -> {
+            range.absolute = false;
+            prefs.edit().putBoolean("absolute",false).apply();
+            view.update(view.frame);
+            refresh();
+        });
+        panel.section("绝对温标  ·  " + unit);
+        panel.note("同一温度保持同一颜色。超出范围的温度使用两端颜色，测温读数仍显示实际值。");
+        float lower = prefs.getFloat("lower",TemperatureScale.raw(0,"°C"));
+        float upper = prefs.getFloat("upper",TemperatureScale.raw(100,"°C"));
+        LinearLayout labels = panel.row(30);
+        for (String name : new String[]{"下限","上限"}) {
+            TextView label = panel.text(name,13,Control.MUTED);
+            label.setGravity(Gravity.CENTER);
+            labels.addView(label,panel.flex());
+        }
+        LinearLayout fields = panel.row(52);
+        EditText bottom = panel.number(fields,"温标下限",ThermalFrame.value(lower,unit));
+        EditText top = panel.number(fields,"温标上限",ThermalFrame.value(upper,unit));
+        TextView message = panel.note("固定范围会在下次打开应用时保留。");
+        if (view.frame != null && view.frame.stats.max > view.frame.stats.min) {
+            panel.button("填入当前画面范围",false,() -> {
+                if (view.frame == null) return;
+                bottom.setText(ThermalFrame.value(view.frame.stats.min,unit));
+                top.setText(ThermalFrame.value(view.frame.stats.max,unit));
+            });
+        }
+        panel.button("应用绝对温标",true,() -> {
+            try {
+                float low = Float.parseFloat(bottom.getText().toString().replace(',','.'));
+                float high = Float.parseFloat(top.getText().toString().replace(',','.'));
+                if (!range.setLimits(TemperatureScale.raw(low,unit),TemperatureScale.raw(high,unit))) {
+                    message.setTextColor(0xffff9578);
+                    message.setText("请检查温度范围，上限应大于下限且至少相差一个采样刻度。");
+                    return;
+                }
+            } catch (NumberFormatException error) {
+                message.setTextColor(0xffff9578);
+                message.setText("请输入有效的温度下限和上限。");
+                return;
+            }
+            prefs.edit().putBoolean("absolute",true).putFloat("lower",range.low)
+                    .putFloat("upper",range.high).apply();
+            panel.dismiss();
+            view.update(view.frame);
+            refresh();
+        });
+        panel.show();
+    }
+
+    void measurements() {
+        Panel panel = new Panel(this,"测温工具");
+        panel.note("拖动端点或中心调整位置，轻点标记删除。下方读数对应最近操作的线或框，双击热图复位。");
+        for (ThermalView.Tool tool : ThermalView.Tool.values()) {
+            String name = switch (tool) {
+                case SPOT -> "单点测温";
+                case MULTI -> "多点测温  ·  最多 4 点";
+                case LINE -> "直线测温  ·  最多 3 条";
+                case AREA -> "区域测温  ·  最多 3 个";
+            };
+            panel.choice(name,view.tool == tool,() -> {
+                view.tool = tool;
+                view.overlays = true;
+                view.changed();
+                refresh();
+            });
+        }
+        if (view.frame != null) {
+            panel.choice("清空标记",false,view::clearMarks);
+            if (view.frame.stats.count > 0)
+                panel.choice("导出温度矩阵  ·  CSV (°C)",false,captures::exportTemperatures);
+        }
+        panel.show();
+    }
+
+    void resolution() {
+        Panel panel = new Panel(this,"热成像超分");
+        panel.choice("原生    256 × 192",!view.superResolution,() -> setResolution(false));
+        panel.choice("2× 超分    512 × 384",view.superResolution,() -> setResolution(true));
+        panel.note("在上色前，利用手持时的细微位移对齐最多 4 帧温度数据。位移不足或画面变化过快时，仅使用当前帧。");
+        panel.note("测温、提醒和 CSV 始终使用探头原生的 49,152 个采样点。");
+        panel.show();
+    }
+
+    private void setResolution(boolean enabled) {
+        if (view.superResolution == enabled) return;
+        view.superResolution = enabled;
+        fusion.clear();
+        if (enabled && view.frozen && view.frame != null && view.frame.contributors == 0)
+            fusion.apply(null,view.frame);
+        view.update(view.frame);
+        prefs.edit().putBoolean("fusion",enabled).apply();
+        refresh();
+    }
+
+    private void probeOptions() {
+        if (stream == null || view.frame == null) {
+            toast("请先连接 JS256 探头");
+            return;
+        }
+        probe = new ProbeSettings(this,stream);
+    }
+
+    void options() {
+        Panel panel = new Panel(this,"设置");
+        panel.choice("探头设置  ·  宽温与自动快门",false,this::probeOptions);
+        if (stream != null && view.frame != null) {
+            panel.choice("手动快门校正",false,() -> { if (stream != null) stream.calibrate = true; });
+        }
+        panel.section("温度单位");
+        panel.segments(new String[]{"摄氏 °C","华氏 °F","开尔文 K"},UNITS.indexOf(view.unit()),i -> {
+            view.temperatureUnit = UNITS.get(i);
+            view.update(view.frame);
+        });
+        panel.section("热图");
+        panel.slider("亮度",-80,80,view.brightness,v -> {
+            view.brightness = v;
+            view.update(view.frame);
+        });
+        panel.slider("对比度",25,200,view.contrast,v -> {
+            view.contrast = v;
+            view.update(view.frame);
+        });
+        scaleChoice(panel);
+        panel.toggle("左右镜像",view.flipX,enabled -> view.flip(enabled,view.flipY));
+        panel.toggle("上下翻转",view.flipY,enabled -> view.flip(view.flipX,enabled));
+        panel.toggle("显示色标",view.showScale,enabled -> { view.showScale = enabled; view.invalidate(); });
+        panel.section("测温标记");
+        panel.toggle("显示最高温",view.hottest,enabled -> { view.hottest = enabled; view.invalidate(); });
+        panel.toggle("显示最低温",view.coldest,enabled -> { view.coldest = enabled; view.invalidate(); });
+        panel.toggle("显示中心温度",view.center,enabled -> { view.center = enabled; view.invalidate(); });
+        panel.toggle("隐藏全部标记和色标",!view.overlays,hidden -> { view.overlays = !hidden; view.changed(); });
+        panel.slider("高温提醒 °C",0,550,view.alarm,v -> {
+            view.alarm = v;
+            view.invalidate();
+        });
+        panel.note("达到阈值时在热图上提示。设为 0 关闭提醒。");
+        panel.section("照片格式");
+        panel.segments(new String[]{"PNG","JPEG"},view.jpeg ? 1 : 0,i -> view.jpeg = i == 1);
+        panel.toggle("拍摄时添加时间水印",view.timestamp,enabled -> view.timestamp = enabled);
+        panel.choice("恢复默认显示",false,this::resetDisplay);
+        panel.choice("关于 JS256",false,this::about);
+        panel.setOnDismissListener(dialog -> saveDisplay());
+        panel.show();
+    }
+
+    private void saveDisplay() {
+        prefs.edit().putString("unit",view.unit()).putBoolean("scale",view.showScale)
+                .putBoolean("center",view.center).putBoolean("hottest",view.hottest)
+                .putBoolean("coldest",view.coldest).putBoolean("flip",view.flipY)
+                .putBoolean("mirror",view.flipX).putInt("mountTurns",mountTurns)
+                .putBoolean("timestamp",view.timestamp).putBoolean("jpeg",view.jpeg)
+                .putInt("brightness",view.brightness).putInt("contrast",view.contrast)
+                .putInt("alarm",view.alarm).putString("palette",view.palette.name())
+                .putBoolean("fusion",view.superResolution).apply();
+    }
+
+    private void resetDisplay() {
+        view.brightness = view.alarm = 0;
+        view.contrast = 100;
+        view.temperatureUnit = "°C";
+        mountTurns = 0;
+        view.flip(false,false);
+        orientPreview();
+        view.hottest = view.coldest = view.scaleRange.absolute = false;
+        prefs.edit().remove("absolute").remove("lower").remove("upper").apply();
+        view.showScale = view.center = view.overlays = true;
+        view.palette(Palette.IRON);
+        setResolution(true);
+        refresh();
+        saveDisplay();
+    }
+
+    private void about() {
+        Panel panel = new Panel(this,"JS256 热成像  ·  1.1");
+        panel.note("USB-C 热成像探头  ·  256 × 192\nAndroid 16 及以上  ·  arm64");
+        panel.note("照片和无声录像保存到系统相册中的 JS256 目录。温度矩阵保存到 Download/JS256。");
+        panel.show();
+    }
+}
