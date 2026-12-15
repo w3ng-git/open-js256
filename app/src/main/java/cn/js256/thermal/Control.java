@@ -10,7 +10,7 @@ import android.view.View;
 /** Consistent 24-unit icon grid for the camera controls. */
 final class Control extends View {
     static final int INK = 0xfff8f8fa, AMBER = 0xffffb04b, MUTED = 0xffa8aab4;
-    enum Icon { BRAND, USB, SLIDERS, PALETTE, METER, SR, Y14, PAUSE, PLAY, ROTATE, ALBUM, PHOTO, VIDEO, STOP }
+    enum Icon { BRAND, USB, SLIDERS, PALETTE, METER, FUSION, SR, Y14, PAUSE, PLAY, ROTATE, ALBUM, PHOTO, VIDEO, STOP }
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final Rect thumbnailCrop = new Rect();
@@ -99,7 +99,7 @@ final class Control extends View {
             paint.setColor(INK);
             c.scale(.88f, .88f);
         }
-        if (icon == Icon.SR && active) {
+        if ((icon == Icon.SR || icon == Icon.FUSION) && active) {
             paint.setColor(0x22ffae53);
             c.drawRoundRect(-w/2+3, -h/2+6, w/2-3, h/2-6, 16, 16, paint);
             paint.setColor(AMBER);
@@ -152,6 +152,18 @@ final class Control extends View {
                 paint.setShader(spectrum);
                 paint.setStrokeWidth(5.6f);
                 c.drawCircle(12, 12, 8.1f, paint);
+            }
+            case FUSION -> {
+                path.moveTo(2, 8);
+                path.lineTo(12, 2.5f);
+                path.lineTo(22, 8);
+                path.lineTo(12, 13.5f);
+                path.close();
+                c.drawPath(path, paint);
+                for (int y = 12; y <= 16; y += 4) {
+                    c.drawLine(2, y, 12, y + 5.5f, paint);
+                    c.drawLine(12, y + 5.5f, 22, y, paint);
+                }
             }
             case SR, Y14 -> {
                 c.drawRoundRect(0, 3, 24, 21, 5, 5, paint);

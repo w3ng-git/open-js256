@@ -25,6 +25,11 @@ final class ThermalView extends View {
     private final Standby standby = new Standby();
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     boolean useDetail;
+    final CameraAlignment alignment = new CameraAlignment(android.os.Build.MODEL);
+    VisibleCamera camera;
+    int mountTurns;
+    Runnable onAlign;
+    private float previousX, previousY, previousSpan;
     final TemperatureScale scaleRange = new TemperatureScale();
     private static final int MISSING = 0xff30333a;
     enum Mode { NATIVE, SUPER, Y14 }
@@ -301,8 +306,38 @@ final class ThermalView extends View {
         drag = null;
     }
 
+    private void alignCamera(MotionEvent event) {
+        float x = event.getX(), y = event.getY(), span = 0;
+        if (event.getPointerCount() > 1) {
+            span = (float)Math.hypot(x - event.getX(1), y - event.getY(1));
+            x = (x + event.getX(1)) / 2;
+            y = (y + event.getY(1)) / 2;
+        }
+        // Undo display zoom, mirroring and rotation. Calibration stays in phone coordinates.
+        map(getWidth(), getHeight());
+        transform.invert(inverse);
+        inverse.postTranslate(-WIDTH / 2f, -HEIGHT / 2f);
+        inverse.postRotate(90 * mountTurns);
+        xy[0] = x;
+        xy[1] = y;
+        inverse.mapPoints(xy);
+        if (event.getActionMasked() == MotionEvent.ACTION_MOVE && (span > 0) == (previousSpan > 0)) {
+            float factor = previousSpan > 0 ? span / previousSpan : 1;
+            alignment.adjust(previousX, previousY, xy[0], xy[1], factor);
+            onAlign.run();
+            invalidate();
+        }
+        previousX = xy[0];
+        previousY = xy[1];
+        previousSpan = span;
+    }
+
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (frame == null) return false;
+        if (onAlign != null) {
+            alignCamera(event);
+            return true;
+        }
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) scaling = false;
         if (event.getPointerCount() > 1 || action == MotionEvent.ACTION_CANCEL) {
@@ -354,6 +389,24 @@ final class ThermalView extends View {
         c.restore();
     }
 
+    private void drawVisible(Canvas c) {
+        Bitmap visible = camera.image;
+        c.save();
+        c.concat(transform);
+        c.clipRect(0, 0, WIDTH, HEIGHT);
+        c.translate(WIDTH / 2f, HEIGHT / 2f);
+        // Manual quarter turns correct the probe mount only. Both layers follow the display.
+        c.rotate(-90 * mountTurns);
+        c.translate(alignment.x(), alignment.y());
+        float ratio = alignment.focal() / camera.focalPixels;
+        c.scale(ratio, ratio);
+        c.rotate(camera.orientation);
+        paint.setAlpha(Math.round(alignment.opacity * 2.55f));
+        c.drawBitmap(visible, -visible.getWidth() / 2f, -visible.getHeight() / 2f, paint);
+        paint.setAlpha(255);
+        c.restore();
+    }
+
     private void drawScene(Canvas c, float w, float h, boolean export) {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(Color.WHITE);
@@ -369,6 +422,7 @@ final class ThermalView extends View {
         if (useDetail) c.scale(.5f, .5f);
         c.drawBitmap(useDetail ? enhanced : image, 0, 0, paint);
         c.restore();
+        if (camera != null && camera.image != null) drawVisible(c);
         float factor = Math.min(1, Math.min(w/300, h/256));
         c.save();
         c.scale(factor, factor);
@@ -381,7 +435,7 @@ final class ThermalView extends View {
                     : "预热中 · 还需 " + warmupSeconds + " 秒，读数可能有偏差";
             tag(c, notice, w/2, h-27, w, h, Control.AMBER);
         }
-        if (overlays) {
+        if (overlays && (onAlign == null || export)) {
             if (showScale && mode != Mode.Y14 && frame.stats.count > 0) {
                 drawScale(c, w, h);
                 reserve(w-47,h/2-100,w,h/2+100);

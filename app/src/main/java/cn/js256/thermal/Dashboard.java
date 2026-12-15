@@ -11,7 +11,8 @@ import static cn.js256.thermal.Control.Icon.*;
 final class Dashboard extends ViewGroup {
     private final float d = getResources().getDisplayMetrics().density;
     final ThermalView viewer;
-    final Control usb, freeze, album, record, meter, color, photo, sr, rotate;
+    final Control usb, freeze, album, record, meter, color, photo, sr, rotate, fusion;
+    final FusionControls alignment;
     private final LinearLayout header, tools, capture;
     private final Summary stats;
     private final StreamInfo info;
@@ -46,6 +47,8 @@ final class Dashboard extends ViewGroup {
         tools.addView(color,flex());
         tools.addView(meter,flex());
         tools.addView(sr,flex());
+        fusion = new Control(app, FUSION,"融合","主摄与热成像融合",v -> app.alignCamera());
+        tools.addView(fusion,flex());
         tools.addView(freeze,flex());
         rotate = new Control(app, ROTATE,"旋转","旋转画面",v -> app.rotate());
         tools.addView(rotate,flex());
@@ -56,6 +59,9 @@ final class Dashboard extends ViewGroup {
         capture.addView(album,flex());
         capture.addView(photo,px(88),-1);
         capture.addView(record,flex());
+        alignment = new FusionControls(app, viewer);
+        alignment.panel.setVisibility(GONE);
+        addView(alignment.panel);
     }
 
     private int px(float value) { return Math.round(value * d); }
@@ -97,6 +103,11 @@ final class Dashboard extends ViewGroup {
             float item = Math.min(74,h/4.85f);
             place(header,x,0,side,item*.9f);
             place(info,x,item*.9f,side,item*.55f);
+            if (viewer.onAlign != null) {
+                float start = item * 1.5f;
+                place(alignment.panel,x,start,side,h-start-4);
+                return;
+            }
             place(stats,x,h*.409f-item/2,side,item);
             place(tools,x,h*.63f-item*.46f,side,item*.92f);
             place(capture,x,h*.86f-item*.55f,side,item*1.1f);
@@ -114,10 +125,34 @@ final class Dashboard extends ViewGroup {
             place(info,x,bar,width,metadata);
             if (viewer.frame == null) place(viewer,x,bar+metadata,width,area);
             else place(viewer,(w-vw)/2,bar+metadata+(area-vw/aspect)/2,vw,vw/aspect);
+            if (viewer.onAlign != null) {
+                float height = shutter+menu+summary;
+                place(alignment.panel,x,h-height,width,height-4);
+                return;
+            }
             place(stats,x,h-shutter-menu-summary,width,summary);
             place(tools,x,h-shutter-menu,width,menu);
             place(capture,x,h-shutter,width,shutter);
         }
+    }
+
+    void showAlignment(boolean show) {
+        viewer.onAlign = show ? alignment::update : null;
+        if (show) alignment.begin();
+        alignment.panel.setVisibility(show ? VISIBLE : GONE);
+        stats.setVisibility(show ? GONE : VISIBLE);
+        tools.setVisibility(show ? GONE : VISIBLE);
+        capture.setVisibility(show ? GONE : VISIBLE);
+        viewer.invalidate();
+    }
+
+    void updateFusion() {
+        fusion.active = viewer.camera != null;
+        boolean waiting = fusion.active && viewer.camera.image == null;
+        fusion.label = waiting ? "等待" : "融合";
+        fusion.setContentDescription(waiting ? "等待主摄画面，轻点调整或关闭" :
+                fusion.active ? "主摄融合，调整或关闭" : "开启主摄融合");
+        fusion.invalidate();
     }
 
     void state(String label, boolean connected) {
@@ -135,6 +170,7 @@ final class Dashboard extends ViewGroup {
         sr.label = y14 ? "原图" : "超分";
         sr.setContentDescription(y14 ? "成像模式，Y14 原图" : sr.active ? "热成像超分，已开启 2 倍" : "热成像超分，已关闭");
         sr.invalidate();
+        updateFusion();
         rotate.setEnabled(viewer.frame != null);
         rotate.setAlpha(rotate.isEnabled() ? 1 : .48f);
         freeze.icon = viewer.frozen ? PLAY : PAUSE;
@@ -149,7 +185,7 @@ final class Dashboard extends ViewGroup {
         record.icon = recording ? STOP : VIDEO;
         record.setContentDescription(recording ? "停止录像" : "开始录像");
         record.invalidate();
-        for (Control action : new Control[]{freeze,photo,record}) {
+        for (Control action : new Control[]{fusion,freeze,photo,record}) {
             action.setEnabled(viewer.frame != null);
             action.setAlpha(action.isEnabled() ? 1 : .48f);
         }

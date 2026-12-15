@@ -12,6 +12,8 @@ import android.os.*;
 import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import java.util.List;
 import java.util.Locale;
 import cn.js256.thermal.ThermalView.Mode;
@@ -27,7 +29,8 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     private boolean resumeProbe;
     private UsbManager manager;
     private DisplayManager displays;
-    private int mountTurns;
+    private boolean useCamera;
+    private final OnBackInvokedCallback alignmentBack = () -> finishAlignment(true);
     private final DisplayManager.DisplayListener orientation = new DisplayManager.DisplayListener() {
         @Override public void onDisplayAdded(int id) {}
         @Override public void onDisplayRemoved(int id) {}
@@ -68,7 +71,13 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             view.scaleRange.setLimits(prefs.getFloat("lower",0),prefs.getFloat("upper",0));
         view.timestamp = prefs.getBoolean("timestamp",false);
         view.jpeg = prefs.getBoolean("jpeg",false);
-        mountTurns = prefs.getInt("mountTurns",0);
+        view.mountTurns = prefs.getInt("mountTurns",0);
+        CameraAlignment alignment = view.alignment;
+        alignment.opacity = prefs.getInt("visibleOpacity",40);
+        alignment.distanceCm = prefs.getInt("distanceCm",100);
+        alignment.scale = prefs.getFloat("visibleScale",1);
+        alignment.shiftX = prefs.getFloat("visibleX",0);
+        alignment.shiftY = prefs.getFloat("visibleY",0);
         view.flipX = prefs.getBoolean("mirror",false);
         view.flipY = prefs.getBoolean("flip",false);
         view.brightness = prefs.getInt("brightness",0);
@@ -252,6 +261,8 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             stream.stopped = true;
             stream = null;
         }
+        if (view.onAlign != null) finishAlignment(true);
+        closeCamera();
         captures.stop();
         if (probe != null) {
             probe.dismiss();
@@ -292,6 +303,7 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             if (notice != null) toast(notice);
             long now = SystemClock.elapsedRealtime();
             if (view.frame == null) {
+                if (useCamera) openCamera();
                 firstFrameAt = now;
                 state = "已连接";
                 view.status = "";
@@ -299,6 +311,14 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
             }
             long age = now - firstFrameAt;
             if (age >= 2000) attempts = 0;
+            if (view.camera != null) {
+                boolean ready = view.camera.image != null;
+                view.camera.pair(view.frozen);
+                if (ready != (view.camera.image != null)) {
+                    if (view.onAlign != null) ui.alignment.update();
+                    ui.updateFusion();
+                }
+            }
             if (!view.frozen) {
                 view.warmupSeconds = (int)Math.max(0,(WARMUP_MS - age + 999) / 1000);
                 view.update(frame);
@@ -336,22 +356,74 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     // Decode already normalizes the JS256 plane to portrait. Display rotation
     // is counterclockwise, while Canvas rotates clockwise in screen coordinates.
     private void orientPreview() {
-        int turns = (mountTurns + 4 - getDisplay().getRotation()) % 4;
+        int turns = (view.mountTurns + 4 - getDisplay().getRotation()) % 4;
         view.orient(turns);
-        ui.rotate.active = mountTurns != 0;
-        ui.rotate.label = mountTurns == 0 ? "旋转" : "+" + (90 * mountTurns) + "°";
-        ui.rotate.setContentDescription("顺时针旋转 90 度，当前偏转 " + (90 * mountTurns) + " 度");
+        ui.rotate.active = view.mountTurns != 0;
+        ui.rotate.label = view.mountTurns == 0 ? "旋转" : "+" + (90 * view.mountTurns) + "°";
+        ui.rotate.setContentDescription("顺时针旋转 90 度，当前偏转 " + (90 * view.mountTurns) + " 度");
         ui.rotate.invalidate();
     }
 
     void rotate() {
-        mountTurns = (mountTurns + 1) % 4;
-        prefs.edit().putInt("mountTurns",mountTurns).apply();
+        view.mountTurns = (view.mountTurns + 1) % 4;
+        prefs.edit().putInt("mountTurns",view.mountTurns).apply();
         orientPreview();
+    }
+
+    private void openCamera() {
+        useCamera = true;
+        view.camera = new VisibleCamera(this, reason -> {
+            finishAlignment(false);
+            toast(reason + "，已切回热成像");
+        });
+    }
+
+    private void closeCamera() {
+        if (view.camera != null) {
+            view.camera.close();
+            view.camera = null;
+            view.invalidate();
+        }
+    }
+
+    void alignCamera() {
+        if (view.frame == null || view.onAlign != null) return;
+        if (view.frozen && view.camera == null) {
+            toast("请先继续取景，再开启主摄融合");
+            return;
+        }
+        if (view.camera == null) openCamera();
+        ui.showAlignment(true);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, alignmentBack);
+    }
+
+    void finishAlignment(boolean enabled) {
+        useCamera = enabled;
+        if (!enabled) closeCamera();
+        if (view.onAlign != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(alignmentBack);
+            ui.showAlignment(false);
+        }
+        saveAlignment();
+        refresh();
+    }
+
+    private void saveAlignment() {
+        CameraAlignment alignment = view.alignment;
+        prefs.edit().putInt("visibleOpacity",alignment.opacity)
+                .putInt("distanceCm",alignment.distanceCm)
+                .putFloat("visibleScale",alignment.scale)
+                .putFloat("visibleX",alignment.shiftX)
+                .putFloat("visibleY",alignment.shiftY).apply();
     }
 
     void freeze() {
         if (view.frame == null) return;
+        if (!view.frozen && view.camera != null && view.camera.image == null) {
+            toast("请等待主摄画面或关闭融合");
+            return;
+        }
         view.frozen = !view.frozen;
         if (view.frozen) view.update(view.frame.snapshot());
         view.invalidate();
@@ -602,7 +674,7 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
         prefs.edit().putString("unit",view.unit()).putBoolean("scale",view.showScale)
                 .putBoolean("center",view.center).putBoolean("hottest",view.hottest)
                 .putBoolean("coldest",view.coldest).putBoolean("flip",view.flipY)
-                .putBoolean("mirror",view.flipX).putInt("mountTurns",mountTurns)
+                .putBoolean("mirror",view.flipX).putInt("mountTurns",view.mountTurns)
                 .putBoolean("timestamp",view.timestamp).putBoolean("jpeg",view.jpeg)
                 .putInt("brightness",view.brightness).putInt("contrast",view.contrast)
                 .putInt("alarm",view.alarm).putString("palette",view.palette.name())
@@ -610,10 +682,14 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     private void resetDisplay() {
+        view.alignment.reset();
+        view.alignment.opacity = 40;
+        view.alignment.distanceCm = 100;
+        finishAlignment(false);
         view.brightness = view.alarm = 0;
         view.contrast = 100;
         view.temperatureUnit = "°C";
-        mountTurns = 0;
+        view.mountTurns = 0;
         view.flip(false,false);
         orientPreview();
         view.hottest = view.coldest = view.scaleRange.absolute = false;
@@ -628,7 +704,7 @@ public final class MainActivity extends Activity implements UsbStream.Listener {
     }
 
     private void about() {
-        Panel panel = new Panel(this,"JS256 热成像  ·  1.3");
+        Panel panel = new Panel(this,"JS256 热成像  ·  1.4");
         panel.note("连接或恢复取景后，请预热约 10 秒再测温。预热期间读数可能有偏差。");
         panel.note("USB-C 热成像探头  ·  256 × 192\nAndroid 16 及以上  ·  arm64");
         panel.note("照片和无声录像保存到系统相册中的 JS256 目录。温度矩阵保存到 Download/JS256。");

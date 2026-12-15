@@ -2,11 +2,11 @@
 
 > **致谢**　感谢社区的硬件设计者！你们把热成像所需的功能集成在这么小巧的探头里，让更多人能以亲民的价格用上高性价比的热成像设备。
 
-用于 JS256 USB-C 热成像探头的开源 Android 应用。直接读取探头的图像和温度数据，在手机上完成实时上色、多帧超分和点线框测温。支持保存照片、视频和完整温度矩阵。
+用于 JS256 USB-C 热成像探头的开源 Android 应用。直接读取探头的图像和温度数据，支持实时上色、多帧超分、后置主摄融合和点线框测温。可保存照片、视频和完整温度矩阵。
 
-**1.3 版** · Android 16 及以上 · ARM64 · USB Host / OTG · [MIT 许可证](LICENSE)
+**1.4 版** · Android 16 及以上 · ARM64 · USB Host / OTG · [MIT 许可证](LICENSE)
 
-[下载 1.3 签名 APK](https://github.com/w3ng-git/open-js256/releases/download/v1.3/JS256-1.3-arm64.apk) · [更新说明与 SHA-256 校验值](https://github.com/w3ng-git/open-js256/releases/tag/v1.3)
+[下载 1.4 签名 APK](https://github.com/w3ng-git/open-js256/releases/download/v1.4/JS256-1.4-arm64.apk) · [更新说明与 SHA-256 校验值](https://github.com/w3ng-git/open-js256/releases/tag/v1.4)
 
 ## 适配探头
 
@@ -32,6 +32,28 @@ JS256 USB-C 热成像探头，原生分辨率 256×192，USB 标识为 `0BDA:390
 1. 插入探头，点击右上角「连接设备」，按系统提示允许相机权限和 USB 访问。Android 访问 USB 视频设备需要相机权限。
 2. **看到第一帧热图后，请预热约 10 秒再读数。** 探头刚开始取景时可能有温度偏置。倒计时依据实际使用观察设置，结束后请等读数稳定。预热期间冻结的画面和保存的照片、录像会保留对应提示。
 3. 探头保持插入时，切回应用会重新打开视频流。遇到取流中断，应用会自动重试最多 3 次。恢复取景后重新计时。若重试结束仍无画面，点右上角「连接设备」手动重试。若手机未识别探头，可在系统设置中搜索并打开 OTG，再点「重新检测」。
+
+## 主摄融合（1.4）
+
+1. 让探头和手机后置主摄朝向同一侧。出现热图后，点底栏「融合」，应用会打开后置 1× 相机。初始距离为 1 米，可见光占比为 40%。
+2. 将「目标距离」调到镜头与被测物的大致距离。近拍可选 20 厘米至 5 米，拖到最右端可选「远景」。尽量选一个同时在热图和实景里轮廓清楚的物体，例如盛温水的杯子。
+3. 双指缩放可见光画面，让轮廓大小一致，再单指拖动对齐边缘。调整「可见光」占比后点「完成」。距离、占比、缩放和偏移会保存在本机。「重置对齐」恢复初始比例和偏移。
+4. 要精调静止画面，可先开启融合，点「完成 → 冻结 → 融合」。拍照和录像保存当前合成画面。点「融合 → 关闭融合」恢复纯热图。切到后台或断开探头时释放主摄，同一次运行中恢复热图后会重新连接。
+
+**对齐以选定距离的平面为准。** 前后景深度不同、快速移动或两个镜头视野只部分重合时，边缘可能错位。靠近物体后请重新调距离。重叠区域以外仅显示热图。测温、报警和导出的 CSV 始终取自 JS256 的 256×192 网格。需要按色标判读时，请关闭融合。
+
+### 机型预设与计算
+
+下表从手机背面竖直看，以机身左上角为原点。主摄中心根据公开图示和机身尺寸估算，单位为毫米。其他型号使用通用初值，可在预览上手动对齐。
+
+| 机型 | 主摄距左边 / 顶边 | 参考资料 |
+| --- | --- | --- |
+| vivo X300 | 约 22 / 31 | [机身尺寸](https://www.vivo.com.cn/vivo/param/x300) · [维修手册第 16 页](https://eu-exstatic-vivofs.vivo.com/8Xa6evfY85lu15Pb/1761881604034/bb1c898ce8946ef0787b532fe2351b25.pdf#page=16) |
+| vivo X300 Pro | 约 27 / 42 | [机身尺寸](https://www.vivo.com.cn/vivo/param/x300pro) · [维修手册第 17 页](https://eu-exstatic-vivofs.vivo.com/8Xa6evfY85lu15Pb/1761881738912/a3d9322d77baa32d092c199419b10867.pdf#page=17) |
+| 小米 17 | 约 15 / 15 | [机身尺寸](https://www.mi.com/global/product/xiaomi-17/specs/) · [镜头布局](https://news.mydrivers.com/1/1078/1078031_all.htm) |
+| Galaxy S26 Ultra | 约 15 / 33 | [机身尺寸](https://www.samsung.com/global/sustainability/policy-file/AYVhR1k6BicAIx95/LCA%20Results%20for%20Smart%20phones.pdf#page=33) · [用户手册第 5 页](https://cdn.cs.1worldsync.com/f1/ef/f1ef1354-2303-4233-8776-72b2359ebf61.pdf#page=5) |
+
+应用通过 Camera2 读取后摄方向、焦距和传感器尺寸，估算可见光与热图的比例。在手机竖屏坐标中，每轴视差约为「热图焦距（像素）× 两镜头该轴间距 ÷ 目标距离」。探头镜头先按底边中心下方 12 毫米、长边视场角 56° 估算。视场角借用了同分辨率探头的参数，JS256 的实际值待测。以 X300 为例，目标在 1 米处时，可见光图层初始向右移约 3 个热图像素、向上移约 32 个，距离减半时位移加倍。[Camera2 相机参数](https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics) · [UTi256M 视场角参考](https://myosuploads3.banggood.com/products/20221229/20221229215437UTi260M.pdf#page=4)
 
 ## 构建与安装
 
@@ -97,6 +119,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ## 开发与验证
 
 Android 界面、USB 协商、测温和导出位于 [Java 源码目录](app/src/main/java/cn/js256/thermal)。[原生模块](app/src/main/jni) 负责 USB 数据接收、帧重组和热成像超分。
+
+1.4 签名包已在 Android 16 ARM64 模拟器中从 1.3 覆盖升级。另用 Camera2 虚拟后摄和模拟探头输入，验证了融合取景、距离和透明度调节、手势对齐、转屏、冻结、拍照、录像及前后台恢复。机型预设的实际误差和双路取景性能待真机与 JS256 探头验证。
 
 1.3 按 256×384 视频格式拆分两张 256×192 图像，统一顺时针旋转到竖屏。用 126 帧合成输入逐点对照 Tiny1-B Android SDK，核对了亮度、有效温度字和测温滤波结果。在 Android 16 ARM64 模拟器上验证了从 1.2 覆盖升级，并用模拟 USB 输入检查冻结对照、均匀场校正和重连。实机降噪效果仍需用探头验证。
 
